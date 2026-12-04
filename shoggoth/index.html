@@ -681,7 +681,6 @@ svg.art{display:block;width:100%;height:auto;overflow:visible}
 .engfoot{margin:16px 0 0}
 #engadd{display:grid;gap:12px}
 .skideas{display:grid;gap:8px}
-.skideas > summary{cursor:pointer}
 .wrapany{overflow-wrap:anywhere}
 .panel .help:empty{display:none}
 p.help{margin:0}
@@ -1818,11 +1817,6 @@ svg.gl{width:1.2em;height:1.2em;vertical-align:-.25em;stroke:currentColor;fill:n
 .skinst{display:flex;gap:12px;flex-wrap:wrap}
 .skinst input{flex:1;min-width:240px;min-height:48px;border:1px solid var(--line);border-radius:12px;padding:0 16px;background:var(--bg);font:14px var(--mono);outline:none}
 .skinst input:focus{border-color:var(--lemon);box-shadow:0 0 0 3px var(--lemon-wash)}
-.skeg{display:flex;gap:8px;flex-wrap:wrap}
-.skeg button{border:1px solid var(--line);background:var(--surface);border-radius:12px;padding:8px 12px;text-align:left;max-width:300px}
-.skeg button:hover{border-color:var(--lemon)}
-.skeg b{display:block;font:600 13px var(--mono)}
-.skeg span{display:block;font-size:13px;color:var(--muted);line-height:1.4}
 /* a skill a model wrote: its whole SKILL.md in a plain textarea, with save and delete beside it */
 .ownsk{display:grid;gap:12px;padding:16px 0;border-top:1px solid var(--line-soft)}
 .ownsk:first-of-type{border-top:0;padding-top:0}
@@ -8143,11 +8137,6 @@ document.addEventListener("click", e => {
 
 /* ======================= Skills ======================= */
 const SK = {sets: [], own: [], msg: "", busy: false, link: ""};
-const SK_IDEAS = [
-  ["https://github.com/conorbronsdon/avoid-ai-writing", "avoid-ai-writing", "Edits text so that it does not sound machine-written. Long: for bigger models."],
-  ["https://github.com/Agents365-ai/drawio-skill", "drawio-skill", "Makes editable draw.io diagram files. Needs Python 3. For bigger models."],
-  ["https://github.com/conorbronsdon/agent-skills", "agent-skills", "A few short, tested skills. They include code review."],
-];
 async function loadSkills(){
   try{ SK.sets = (await api("/ui/skills")).sets; }catch{}
   try{ SK.own = (await api("/ui/skills/own")).skills || []; }catch{ SK.own = SK.own || []; }
@@ -8189,12 +8178,10 @@ function paintSkills(){
       <p class="help">Paste the link to a GitHub page that has skills in it. Shoggoth adds them all. It works with a whole repository, or with one folder inside it (open the folder on GitHub and copy the address). A skill is a folder with a <code>SKILL.md</code> file.</p>
       <form class="skinst" id="skform"><input id="sklink" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repository" value="${esc(SK.link)}" aria-label="Link to a skills repository"><button class="btn primary" type="submit" ${SK.busy ? "disabled" : ""}>${SK.busy ? "Adding…" : "Add skills"}</button></form>
       ${SK.msg ? `<p class="help" role="status" style="margin:0;color:${SK.msg.startsWith("!") ? "var(--bad)" : "var(--leaf)"}">${esc(SK.msg.replace(/^!/, ""))}</p>` : ""}
-      <details class="skideas"><summary class="help">Ideas and what to know first</summary>
-        <div class="skeg" style="margin:12px 0">${SK_IDEAS.map(([u, n, d]) => `<button type="button" data-skidea="${esc(u)}"><b>${n}</b><span>${esc(d)}</span></button>`).join("")}</div>
-        <p class="help">Find more on <a href="https://hermesatlas.com/ecosystem/" target="_blank" rel="noopener noreferrer">Hermes Atlas</a>. Anything that follows the <a href="https://agentskills.io" target="_blank" rel="noopener noreferrer">Agent Skills</a> format works.</p>
+      <div class="skideas">
+        <p class="help">Anything that follows the <a href="https://agentskills.io/" target="_blank" rel="noopener noreferrer">Agent Skills</a> format works.</p>
         <p class="help"><b>Only add skills from people you trust.</b> A skill is instructions the model follows. Some come with scripts. While a task is on <i>Ask first</i>, every command still asks you.</p>
-        <p class="help"><b>Fewer is better for small models.</b> Each skill you switch on adds a line the model reads before every answer. This eats into your context: a handful of well-chosen skills is better than a hundred.</p>
-        <p class="help">Skills are fetched from github.com when you add them. Skills work in a conversation with a folder; the diagram and writing skills also work in a plain chat. Changes apply from the next message.</p></details>
+        <p class="help"><b>Fewer is better for small models.</b> Each skill you switch on adds a line the model reads before every answer. This eats into your context: a handful of well-chosen skills is better than a hundred.</p></div>
     </section>
     ${skOwnPanel()}
     ${SK.sets.filter(set => !set.own).map(set => `<section class="panel skset" data-set="${esc(set.id)}">
@@ -8237,7 +8224,6 @@ $("#skills").addEventListener("submit", async e => {
   SK.busy = false; paintSkills();
 });
 $("#skills").addEventListener("click", async e => {
-  const idea = e.target.closest("[data-skidea]"); if(idea){ SK.link = idea.dataset.skidea; paintSkills(); $("#sklink").focus(); return; }
   const ownChat = e.target.closest("[data-ownchat]"); if(ownChat){ skOpenChat(ownChat.dataset.ownchat); return; }
   if(e.target.dataset.owsave !== undefined) return void skOwnSave(e.target.dataset.owsave);
   if(e.target.dataset.owdel !== undefined) return void skOwnDelete(e.target.dataset.owdel);
