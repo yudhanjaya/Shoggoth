@@ -64,7 +64,12 @@ if (want("models")) await step("models", async () => {
 for (const [view, name] of [["welcome", "welcome"], ["skills", "skills"], ["help", "help"], ["advanced", "advanced"],
                             ["hardware", "hardware"], ["backends", "engines"], ["tuning", "tuning"], ["themes", "themes"], ["speech", "speech"]]) {
   if (!want(name)) continue;
-  await step(name, async () => { await go(view, 2500); await snap(name, name === "welcome" ? 1387 : H); });
+  await step(name, async () => {
+    await go(view, 2500);
+    // The graphics cards are the real ones, and so are the programs that use them. Their names belong to this computer, not to the demo.
+    if (name === "hardware") await page.addStyleTag({ content: '.chip[title^="VRAM held by"]:not(.lem){display:none!important}' });
+    await snap(name, name === "welcome" ? 1387 : H);
+  });
 }
 // ---- the Server page with apps asking: one finished, one still writing (the stand-in llama.cpp streams slowly)
 if (want("server")) await step("server", async () => {
