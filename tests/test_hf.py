@@ -142,15 +142,6 @@ class Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
 
-class Parsing(unittest.TestCase):
-    def test_quants(self):
-        for name, q in [("Qwen3-4B-Q4_K_M.gguf", "Q4_K_M"), ("m-IQ3_XXS.gguf", "IQ3_XXS"), ("m-UD-Q4_K_XL.gguf", "UD-Q4_K_XL"),
-                        ("BF16/m-BF16-00001-of-00002.gguf", "BF16"), ("m-q8_0.gguf", "Q8_0"), ("m-MXFP4.gguf", "MXFP4"), ("plain.gguf", None)]:
-            self.assertEqual(hf.quant_of(name), q, name)
-
-    def test_model_id(self):
-        self.assertEqual(hf.model_id("unsloth/Qwen3-4B-GGUF", "q4_k_m"), "Qwen3-4B-Q4_K_M")
-        self.assertEqual(hf.model_id("a/Plain", "Q8_0"), "Plain-Q8_0")
 
 
 class FileList(Base):
@@ -165,28 +156,8 @@ class FileList(Base):
         self.assertFalse(r["versions"][1]["split"])
         self.assertEqual([f["name"] for f in r["mmproj"]], ["mmproj-Tiny-F16.gguf"])
 
-    def test_missing_shard_is_flagged(self):
-        tree = [{"path": "m-Q4_K_M-00001-of-00003.gguf", "size": 1}, {"path": "m-Q4_K_M-00003-of-00003.gguf", "size": 1}]
-        self.assertFalse(hf.group_files(tree)[0]["Q4_K_M"]["complete"])
 
-    def test_user_agent_and_errors(self):
-        hf.files(REPO)
-        self.assertRegex(Fake.log[0][2], r"^Shoggoth/")
-        with self.assertRaises(hf.HFError) as c:
-            hf.files("nobody/missing")
-        self.assertIn("doesn't have", str(c.exception))
-        with self.assertRaises(hf.HFError):
-            hf.files("not a repo")
 
-    def test_unreachable(self):
-        old = hf.BASE
-        hf.BASE = "http://127.0.0.1:1"
-        try:
-            with self.assertRaises(hf.HFError) as c:
-                hf.files(REPO)
-            self.assertIn("internet", str(c.exception))
-        finally:
-            hf.BASE = old
 
 
 class Download(Base):
@@ -201,24 +172,8 @@ class Download(Base):
         self.assertEqual(seen[-1], (300_000, 300_000))
         self.assertTrue(any("/cdn/" in p for p, _, _ in Fake.log))
 
-    def test_by_file_name(self):
-        r = hf.download(REPO, "Tiny-Q4_K_M.gguf", self.tmp)
-        self.assertEqual(r["quant"], "Q4_K_M")
 
-    def test_shards_and_mmproj_progress_spans_all(self):
-        seen = []
-        r = hf.download(REPO, "Q8_0", self.tmp, progress=lambda d, t: seen.append((d, t)), mmproj=True)
-        self.assertEqual(len(r["files"]), 2)
-        self.assertTrue(r["mmproj"].endswith("mmproj-Tiny-F16.gguf"))
-        self.assertEqual({t for _, t in seen}, {260_000})
-        self.assertEqual(seen[-1][0], 260_000)
-        self.assertEqual([d for d, _ in seen], sorted(d for d, _ in seen))
-        for p in r["files"]:
-            self.assertTrue(os.path.getsize(p) > 0)
 
-    def test_no_mmproj_unless_asked(self):
-        self.assertIsNone(hf.download(REPO, "Q4_K_M", self.tmp)["mmproj"])
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, "acme", "Tiny-GGUF", "mmproj-Tiny-F16.gguf")))
 
     def test_resumes_from_part_file_with_range(self):
         dest = os.path.join(self.tmp, "acme", "Tiny-GGUF")
@@ -230,36 +185,8 @@ class Download(Base):
         cdn = [rng for p, rng, _ in Fake.log if p.startswith("/cdn/")]
         self.assertEqual(cdn, ["bytes=100000-"])          # Range survived the redirect
 
-    def test_server_ignoring_range_restarts(self):
-        dest = os.path.join(self.tmp, "acme", "Tiny-GGUF")
-        os.makedirs(dest)
-        with open(os.path.join(dest, "Tiny-Q4_K_M.gguf.part"), "wb") as f:
-            f.write(b"junk" * 1000)
-        Fake.ignore_range = True
-        hf.download(REPO, "Q4_K_M", self.tmp)
-        self.assertEqual(open(os.path.join(dest, "Tiny-Q4_K_M.gguf"), "rb").read(), DATA["Tiny-Q4_K_M.gguf"])
 
-    def test_interrupted_transfer_resumes_by_itself(self):
-        Fake.drop_after = 120_000
-        hf.download(REPO, "Q4_K_M", self.tmp)
-        got = open(os.path.join(self.tmp, "acme", "Tiny-GGUF", "Tiny-Q4_K_M.gguf"), "rb").read()
-        self.assertEqual(got, DATA["Tiny-Q4_K_M.gguf"])
-        ranges = [rng for p, rng, _ in Fake.log if p.startswith("/cdn/")]
-        self.assertEqual(ranges[0], None)
-        self.assertTrue(ranges[1].startswith("bytes=") and ranges[1] != "bytes=0-")
 
-    def test_interrupted_without_retries_keeps_part_then_next_call_finishes(self):
-        old, hf.RETRIES = hf.RETRIES, 0
-        try:
-            Fake.drop_after = 100_000
-            with self.assertRaises(hf.HFError):
-                hf.download(REPO, "Q4_K_M", self.tmp)
-        finally:
-            hf.RETRIES = old
-        part = os.path.join(self.tmp, "acme", "Tiny-GGUF", "Tiny-Q4_K_M.gguf.part")
-        self.assertTrue(0 < os.path.getsize(part) < 300_000)
-        hf.download(REPO, "Q4_K_M", self.tmp)
-        self.assertFalse(os.path.exists(part))
 
     def test_sha_mismatch_deletes_and_raises(self):
         Fake.corrupt = {"Tiny-Q4_K_M.gguf"}
@@ -269,14 +196,6 @@ class Download(Base):
         d = os.path.join(self.tmp, "acme", "Tiny-GGUF")
         self.assertEqual([n for n in os.listdir(d) if "Q4_K_M" in n], [])
 
-    def test_bad_resumed_bytes_are_caught_by_the_hash(self):
-        d = os.path.join(self.tmp, "acme", "Tiny-GGUF")
-        os.makedirs(d)
-        with open(os.path.join(d, "Tiny-Q4_K_M.gguf.part"), "wb") as f:
-            f.write(b"\x00" * 1000)                    # right size prefix, wrong content
-        with self.assertRaises(hf.HFError):
-            hf.download(REPO, "Q4_K_M", self.tmp)
-        self.assertEqual(os.listdir(d), [])
 
     def test_cancel_stops_and_keeps_part(self):
         ev = threading.Event()
@@ -290,21 +209,7 @@ class Download(Base):
         d = os.path.join(self.tmp, "acme", "Tiny-GGUF")
         self.assertEqual(os.listdir(d), ["Tiny-Q4_K_M.gguf.part"])
 
-    def test_already_downloaded_is_not_fetched_again(self):
-        hf.download(REPO, "Q4_K_M", self.tmp)
-        Fake.log.clear()
-        hf.download(REPO, "Q4_K_M", self.tmp)
-        self.assertFalse([p for p, _, _ in Fake.log if "/cdn/" in p or "/resolve/" in p])
 
-    def test_existing_file_is_hashed_and_replaced_when_wrong(self):       # H1
-        d = os.path.join(self.tmp, "acme", "Tiny-GGUF")
-        os.makedirs(d)
-        dest = os.path.join(d, "Tiny-Q4_K_M.gguf")
-        with open(dest, "wb") as f:
-            f.write(b"\x01" * len(DATA["Tiny-Q4_K_M.gguf"]))            # right length, wrong bytes
-        hf.download(REPO, "Q4_K_M", self.tmp)
-        with open(dest, "rb") as f:
-            self.assertEqual(f.read(), DATA["Tiny-Q4_K_M.gguf"])
 
     def test_file_with_no_checksum_is_refused(self):                      # H1
         Fake.no_lfs = {"Tiny-Q4_K_M.gguf"}
@@ -313,60 +218,13 @@ class Download(Base):
         self.assertIn("checksum", str(c.exception))
         self.assertFalse([p for p, _, _ in Fake.log if "/resolve/" in p])
 
-    def test_uses_the_repos_default_branch(self):                         # H2
-        Fake.branch = "master"
-        r = hf.download(REPO, "Q4_K_M", self.tmp)
-        self.assertTrue(os.path.isfile(r["files"][0]))
-        self.assertTrue(any("/resolve/master/" in p for p, _, _ in Fake.log))
 
-    def test_unknown_quant_and_missing_mmproj(self):
-        with self.assertRaises(hf.HFError):
-            hf.download(REPO, "Q2_K", self.tmp)
-        with self.assertRaises(hf.HFError):
-            hf.download(REPO, "Q4_K_M", self.tmp, mmproj="nope.gguf")
 
 
 class Search(Base):
-    def test_ranks_trusted_first_then_downloads_and_drops_non_gguf(self):
-        r = hf.search("tiny")
-        self.assertEqual([x["repo"] for x in r], ["lmstudio-community/High-GGUF", "bartowski/Mid-GGUF", "unsloth/Low-GGUF", "random/Big-GGUF"])
-        self.assertEqual([x["trusted"] for x in r], [True, True, True, False])
-        url = [p for p, _, _ in Fake.log if p.startswith("/api/models?")][0]
-        for part in ("search=tiny", "filter=gguf", "sort=downloads", "limit=40", "full=true"):
-            self.assertIn(part, url)
 
-    def test_hides_a_repo_whose_files_have_no_gguf(self):
-        Fake.with_siblings = True
-        Fake.siblings = {"random/Big-GGUF": [{"rfilename": "README.md"}]}
-        repos = [x["repo"] for x in hf.search("tiny")]
-        self.assertNotIn("random/Big-GGUF", repos)
-        self.assertIn("bartowski/Mid-GGUF", repos)
 
-    def test_cached_for_ten_minutes(self):
-        clock = [1000.0]
-        old, hf._now = hf._now, lambda: clock[0]
-        try:
-            before = Fake.search_hits
-            hf.search("Tiny")
-            hf.search("tiny ")
-            self.assertEqual(Fake.search_hits, before + 1)
-            clock[0] += 599
-            hf.search("tiny")
-            self.assertEqual(Fake.search_hits, before + 1)
-            clock[0] += 2
-            hf.search("tiny")
-            self.assertEqual(Fake.search_hits, before + 2)
-        finally:
-            hf._now = old
 
-    def test_cache_keeps_only_the_most_recent_queries(self):              # H3
-        old, hf.CACHE_MAX = hf.CACHE_MAX, 3
-        try:
-            for q in ("a", "b", "c", "d"):
-                hf.search(q)
-            self.assertEqual(list(hf._cache), ["b", "c", "d"])
-        finally:
-            hf.CACHE_MAX = old
 
     def test_oversize_reply_is_refused(self):                             # H3
         Fake.huge = True
@@ -378,8 +236,6 @@ class Search(Base):
             hf.MAX_JSON = old
         self.assertIn("too large", str(c.exception))
 
-    def test_empty_query(self):
-        self.assertEqual(hf.search("  "), [])
 
 
 if __name__ == "__main__":

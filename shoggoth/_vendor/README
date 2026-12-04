@@ -1,2 +1,8 @@
 PyYAML 6.0.1 (pure Python, no libyaml), MIT licence, copied unmodified from the python3-yaml package.
 Shoggoth ships its own Python with no site-packages, so the YAML reader for provider.yaml files is kept here. See COPYRIGHT in yaml/.
+
+xlrd 2.0.1 (pure Python), BSD licence, copied unmodified from the xlrd-2.0.1-py2.py3-none-any.whl wheel on PyPI
+(sha256 6a33ee89877bd9abc1158129f6e94be74e2679636b8a205b43b85206c3f0bbdd). filetypes.py uses it to read old .xls files, and
+its compound file reader (compdoc.py) to open old .doc files. See LICENSE in xlrd/.
+One change from the wheel: compdoc.py's _get_stream stops with CompDocError when a sector chain is longer than the sector table,
+so a damaged file whose chain loops back on itself is refused instead of reading forever (the two lines marked "Shoggoth").

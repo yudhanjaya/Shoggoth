@@ -18,7 +18,6 @@ import store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUNDLED = os.path.join(HERE, "skills")
-LEGACY_SET_IDS = {"zest": "shoggoth"}   # the bundled set's name before 5.0; state.json keys keep working
 MAX_DOWNLOAD = 40 * 1024 * 1024
 MAX_FILES = 3000
 MAX_SKILL_BYTES = 6 * 1024 * 1024
@@ -34,15 +33,6 @@ def _state_path():
     return os.path.join(root(), "state.json")
 
 
-def _renamed_set(key):
-    """A skill key from a state.json written before the bundled set was renamed (`zest/x` now means `shoggoth/x`)."""
-    if isinstance(key, str):
-        sid, sep, name = key.partition("/")
-        if sid in LEGACY_SET_IDS:
-            return LEGACY_SET_IDS[sid] + (sep + name if sep else "")
-    return key
-
-
 def _state():
     try:
         with open(_state_path()) as f:
@@ -52,8 +42,6 @@ def _state():
     s.setdefault("disabled", [])
     s.setdefault("enabled", [])             # skills a set ships switched off ("off" in its set.json) that the person turned on
     s.setdefault("sets", {})
-    for field in ("disabled", "enabled"):
-        s[field] = [_renamed_set(k) for k in s[field]]
     return s
 
 
@@ -429,7 +417,8 @@ def install(link):
         try:
             _extract(_download(owner, repo, ref), tmp)
             base = os.path.join(tmp, *[p for p in sub.split("/") if p]) if sub else tmp
-            if not os.path.realpath(base).startswith(os.path.realpath(tmp)) or not os.path.isdir(base):
+            real_tmp = os.path.realpath(tmp)              # compared as paths: a text prefix lets a sibling folder pass
+            if os.path.commonpath([os.path.realpath(base), real_tmp]) != real_tmp or not os.path.isdir(base):
                 raise ValueError("That folder isn't in the repository.")
             found = _skills_in(base)
             if not found:

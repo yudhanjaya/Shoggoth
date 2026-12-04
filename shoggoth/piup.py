@@ -224,7 +224,7 @@ def _smoke_test(directory, version):
             except ValueError:
                 continue
             if rec.get("type") == "response" and rec.get("id") == "t":
-                ok = rec.get("success") and any(c.get("name") == "zest-mode" for c in rec["data"]["commands"])
+                ok = rec.get("success") and any(c.get("name") == "shoggoth-mode" for c in rec["data"]["commands"])
                 break
         if not ok:
             err = p.stderr.read1(400).decode("utf8", "replace").strip() if p.poll() is not None else ""

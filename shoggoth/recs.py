@@ -139,19 +139,47 @@ def clean_quants(q, where, c):
     return out
 
 
+def clean_large(doc, c):
+    """`large`: the heading and the text above the Large cards on the Models page, as {title, parts: [{text, links}]}.
+    None when the file has none or all of it has a mistake."""
+    v = doc.get("large")
+    if v is None:
+        return None
+    if not isinstance(v, dict):
+        c.bad("large", "must be a group of settings (title, parts).")
+        return None
+    c.keys(v, "large", ["title", "parts"])
+    out = {"title": c.text(v, "title", "large") or "", "parts": []}
+    for i, p in c.items(v, "parts", "large"):
+        w = "large.parts[%d]" % i
+        c.keys(p, w, ["text", "links"])
+        part = {"text": c.text(p, "text", w) or "", "links": []}
+        for j, ln in c.items(p, "links", w):
+            lw = "%s.links[%d]" % (w, j)
+            c.keys(ln, lw, ["label", "url"])
+            label, url = c.text(ln, "label", lw, need=True), c.text(ln, "url", lw, need=True)
+            if url and not re.match(r"^(https?://|#[a-z])", url):
+                c.bad(lw, "`url` must start with https:// (or # for a page in Shoggoth).")
+            elif label and url:
+                part["links"].append({"label": label, "url": url})
+        if part["text"] or part["links"]:
+            out["parts"].append(part)
+    return out if out["title"] or out["parts"] else None
+
+
 def clean_models(doc, c):
-    """The usable part of a parsed models.yaml: {recommended, first_run}."""
-    out = {"recommended": [], "first_run": []}
+    """The usable part of a parsed models.yaml: {recommended, first_run, large}."""
+    out = {"recommended": [], "first_run": [], "large": None}
     if not isinstance(doc, dict):
         c.bad("", "the file must be groups of settings (key: value), not %s." % type(doc).__name__)
         return out
-    c.keys(doc, "", ["version", "replace", "recommended", "first_run"])
+    c.keys(doc, "", ["version", "replace", "recommended", "first_run", "large"])
     if doc.get("version", 1) != 1:
         c.bad("version", "Shoggoth reads version 1.")
     ids = set()
     for i, m in c.items(doc, "recommended", ""):
         w = "recommended[%d]" % i
-        c.keys(m, w, ["id", "also", "label", "take", "title", "provider", "size_gb", "tools", "vision", "reasoning", "download", "quants", "trusted"])
+        c.keys(m, w, ["id", "also", "label", "take", "title", "engine", "provider", "size_gb", "tools", "vision", "reasoning", "download", "quants", "trusted"])
         mid = c.text(m, "id", w, need=True)
         if m.get("download") is None:
             c.bad(w, "needs `download` (where to fetch the model: a checkpoint).")
@@ -161,7 +189,7 @@ def clean_models(doc, c):
         elif mid:
             ids.add(mid)
             ent = {"id": mid, "also": c.words(m, "also", w), "label": c.text(m, "label", w) or "", "take": c.text(m, "take", w) or "",
-                   "title": c.text(m, "title", w) or "", "provider": c.text(m, "provider", w) or "llama.cpp", "size_gb": c.number(m, "size_gb", w),
+                   "title": c.text(m, "title", w) or "", "engine": c.text(m, "engine", w) or c.text(m, "provider", w) or "llama.cpp", "size_gb": c.number(m, "size_gb", w),
                    "tools": c.flag(m, "tools", w), "vision": c.flag(m, "vision", w), "reasoning": c.flag(m, "reasoning", w), "trusted": trusted,
                    "quants": clean_quants(m.get("quants"), w + ".quants", c)}
             dl = m.get("download")
@@ -194,6 +222,7 @@ def clean_models(doc, c):
         if size:
             out["first_run"].append({"size": size, "models": models, "blurb": c.text(f, "blurb", w) or "",
                                      "start": c.text(f, "start", w) or "", "recommended": c.flag(f, "recommended", w)})
+    out["large"] = clean_large(doc, c)
     return out
 
 
@@ -221,7 +250,7 @@ def clean_tools(doc, c):
     ids = set()
     for i, t in c.items(doc, "tools", ""):
         w = "tools[%d]" % i
-        c.keys(t, w, ["id", "name", "kind", "badge", "take", "links", "show", "detect", "connect", "provider"])
+        c.keys(t, w, ["id", "name", "kind", "badge", "take", "links", "show", "detect", "connect", "engine", "provider"])     # provider: 5.0 beta's name for engine
         tid, name, kind = c.text(t, "id", w, need=True), c.text(t, "name", w, need=True), c.text(t, "kind", w, need=True)
         if not (tid and name and kind):
             continue
@@ -237,7 +266,7 @@ def clean_tools(doc, c):
             continue
         ids.add(tid)
         tool = {"id": tid, "name": name, "kind": kind, "badge": c.text(t, "badge", w) or "", "take": c.text(t, "take", w) or "",
-                "links": [], "show": [], "detect": [], "provider": c.text(t, "provider", w) or ""}
+                "links": [], "show": [], "detect": [], "engine": c.text(t, "engine", w) or c.text(t, "provider", w) or ""}
         for j, ln in c.items(t, "links", w):
             lw = "%s.links[%d]" % (w, j)
             c.keys(ln, lw, ["label", "url"])
@@ -366,7 +395,7 @@ def load(name, fname=None):
 
 def _merge_models(mine, fname):
     """Your models.yaml adds to Shoggoth's own: your entries first, one with the same id (or `also`) replaces Shoggoth's, and
-    `first_run` replaces Shoggoth's when your file has one. `replace: true` uses your file alone."""
+    `first_run` and `large` replace Shoggoth's when your file has one. `replace: true` uses your file alone."""
     doc, _ = _read(fname)
     doc = doc if isinstance(doc, dict) else {}
     if doc.get("replace") is True:
@@ -377,7 +406,8 @@ def _merge_models(mine, fname):
     d, b = mine["data"], base["data"]
     taken = {n for m in d["recommended"] for n in [m["id"]] + list(m["also"])}
     out = {"recommended": d["recommended"] + [m for m in b["recommended"] if not ({m["id"]} | set(m["also"])) & taken],
-           "first_run": d["first_run"] if "first_run" in doc else b["first_run"]}
+           "first_run": d["first_run"] if "first_run" in doc else b["first_run"],
+           "large": d["large"] if d.get("large") else b.get("large")}
     return dict(mine, data=out)
 
 

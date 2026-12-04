@@ -1,57 +1,55 @@
 # Privacy and data
 
-Shoggoth runs inference locally. Chat content is not sent to any remote service. The only exception is web search, which requires per-query approval. This document lists what is stored, where, and every network destination Shoggoth or its bundled engines may contact.
+This document describes the data that Shoggoth stores and the network destinations that Shoggoth or its components can contact.
+
+## Data storage
+
+Local inference stays on this computer. Shoggoth sends chat content to a remote service only when you select a model on a remote server. Web search, page reading, downloads, update checks, sharing, and user-installed tools have separate network behavior. The [Network behavior](#network-behavior) section gives the details.
 
 ## Data locations
 
-| What | Where |
+| Data | Location |
 | --- | --- |
-| Shoggoth's settings, including the keys for other apps and servers you connected (file mode `600`) | `~/.config/shoggoth/settings.json` |
-| The secret that lets a browser into Shoggoth's own page (file mode `600`) | `~/.config/shoggoth/ui-token` |
-| llama.cpp builds you've downloaded | `~/.local/share/shoggoth/llamacpp/<tag>/<backend>/` |
-| llama.cpp's own state: presets, the running router, and its view of your Models folder | `~/.local/share/shoggoth/llamacpp/` and `~/.local/share/shoggoth/views/llamacpp/` |
-| The engine log (shown at the bottom of Advanced > Server) | `~/.local/share/shoggoth/llamacpp/llama-server.log` |
-| Links to models you chose to bring in, and each engine's view of your Models folder | `~/.local/share/shoggoth/` (`imported-models/`, `views/`) |
-| Models you download | the folder you chose (a **Models** folder with a subfolder for each engine), or the Hugging Face cache if you kept that |
-| Skills you added, and which are switched on | `~/.local/share/shoggoth/skills/` (skills your models wrote are under `sets/own/`) |
-| Speech to text: whisper.cpp builds, its model, and its log | `~/.local/share/shoggoth/whisper/` |
-| Read aloud: the Piper program, its voices, and its log | `~/.local/share/shoggoth/piper/` |
-| Pi packages you installed | `~/.local/share/shoggoth/pi-packages/` |
-| Files you attach to a chat | `attachments/` inside the chat's folder, or `~/.local/share/shoggoth/cowork/scratch/<chat>/attachments/` when the chat has no folder |
-| LAN sharing: the certificate, its private key and the hashes of paired clients' keys (folder mode `700`, files mode `600`) | `~/.local/share/shoggoth/lan/` |
-| Newer versions of Pi that you downloaded | `~/.local/share/shoggoth/pi/<version>/` |
-| Chat conversations, jobs, their transcripts, the folders Shoggoth has worked in (and the commands you always allow there), work copies of folders awaiting review, and Pi's configuration (rewritten at each start) | `~/.local/share/shoggoth/cowork/` |
-| Display preferences | your browser's local storage |
+| Shoggoth settings, including keys for connected apps and servers (file mode `600`) | `~/.config/shoggoth/settings.json` |
+| Secret for browser access to the Shoggoth page (file mode `600`) | `~/.config/shoggoth/ui-token` |
+| Downloaded llama.cpp builds | `~/.local/share/shoggoth/llamacpp/<tag>/<backend>/` |
+| llama.cpp state: presets, router state, and the view of the Models folder | `~/.local/share/shoggoth/llamacpp/` and `~/.local/share/shoggoth/views/llamacpp/` |
+| Engine log shown in **Advanced > Server** | `~/.local/share/shoggoth/llamacpp/llama-server.log` |
+| Links to imported models and engine views of the Models folder | `~/.local/share/shoggoth/` (`imported-models/`, `views/`) |
+| Downloaded models | The folder that you selected (a **Models** folder with one subfolder for each engine), or the Hugging Face cache when you keep that location |
+| Added skills and their enabled state | `~/.local/share/shoggoth/skills/` (skills written by models are under `sets/own/`) |
+| Speech mode files: Pocket TTS, voice models, cached voice samples, and the Pocket TTS log | `~/.local/share/shoggoth/speech/` |
+| Installed Pi packages | `~/.local/share/shoggoth/pi-packages/` |
+| Files attached to a chat, and text or page pictures read from them (`<file>.txt`, `<file>.pages/`) | `attachments/` in the chat folder, or `~/.local/share/shoggoth/cowork/scratch/<chat>/attachments/` when the chat has no folder |
+| LAN sharing files: certificate, private key, and hashes of paired client keys (folder mode `700`, file mode `600`) | `~/.local/share/shoggoth/lan/` |
+| Downloaded Pi versions | `~/.local/share/shoggoth/pi/<version>/` |
+| Lightpanda, the browser used for web page reading (two newest versions kept) | `~/.local/share/shoggoth/lightpanda/<version>/` |
+| Chats, jobs, transcripts, worked folders, per-folder always-allowed commands, work copies awaiting review, and Pi configuration rewritten at each start | `~/.local/share/shoggoth/cowork/` |
+| Display preferences | Browser local storage |
 
-`XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honored.
+Shoggoth uses `XDG_CONFIG_HOME` and `XDG_DATA_HOME` when they are set.
 
-**Migration from Zest.** On first start, Shoggoth moves `~/.config/zest` and `~/.local/share/zest` to the paths above, preserving chats, skills, settings, and keys. Clients using a `zest-` key continue to work, and legacy `ZEST_*` environment variables are still read.
-
-To reset, delete `~/.config/shoggoth` and `~/.local/share/shoggoth`. Downloaded models are stored elsewhere unless the chosen models folder is inside those paths.
+To reset Shoggoth, delete `~/.config/shoggoth` and `~/.local/share/shoggoth`. Downloaded models remain in place unless the selected Models folder is inside those paths.
 
 ## Network behavior
 
-Chat content stays on the machine unless you choose otherwise: a model on a server you connected elsewhere sends that chat to that server, and web search sends the words of the search. Speech to text, read aloud and attachments run or stay locally.
+Chat content stays on this computer unless you choose another destination. When you use a model on a connected server, Shoggoth sends that chat to that server. Web search and page reading send data only after you approve the action. Speech mode and attachment processing run locally, except for downloads that you request or approve.
 
-- The model has a web search tool. Every search asks first and shows the exact words it wants to search for. Those words, and only those, go to the search provider.
-- You can switch web search off for good in the chat's **Details** panel.
-- The default provider is DuckDuckGo. It needs no key, but it has no official search service, so it can refuse automated searches. Shoggoth makes one request per search and never retries. If DuckDuckGo refuses, Shoggoth suggests a free [Brave Search](https://brave.com/search/api/) or [Tavily](https://app.tavily.com/) key. You paste the key into the same panel. Shoggoth stores it in its settings file on this computer.
+- **Web search.** Before a search, Shoggoth asks for approval and shows the exact search words. If you approve the search, Shoggoth sends those search words to the selected search sources listed below. In the chat **Details** panel, you can turn web search off. In the same panel, you can give an email address to OpenAlex only. When you provide that email address, Shoggoth sends it to OpenAlex as part of OpenAlex requests.
+- **Page reading.** Before a page read, Shoggoth asks for approval. If you approve the read, Lightpanda fetches the page and the resources that the page loads. Lightpanda obeys `robots.txt`. Shoggoth refuses addresses on this computer and on its local network before it starts the browser. Shoggoth also checks redirects that it follows itself for type checks and PDF downloads. For a PDF, Shoggoth downloads the file and reads it with `pdftotext`.
+- **Chats with a folder.** A chat with a folder runs locally unless you use a connected remote model or approve a web action. Pi starts with telemetry and update checks off. Pi talks to your local engine. If you add your own extensions, MCP servers, or web tools to Pi, those components can use the network.
+- **Speech and attachments.** Speech and attachment processing stay on this computer. Shoggoth does not use the microphone, and Shoggoth does not provide voice input. **Read aloud** runs Pocket TTS on this computer and keeps the WAV file only until the page plays it. The first time you play a voice sample, Pocket TTS makes that sample on the Speech page. Shoggoth keeps those samples. When you attach a file, Shoggoth writes the file to the chat folder and reads it there. Shoggoth, `pdftotext`, and `pdftoppm` can read attachment content. These components do not contact a remote service, except for downloads that you request.
+- **LAN sharing.** LAN sharing starts when **Share my models with other Shoggoths on this network** is on. Shoggoth sends a small UDP beacon to port `13309` every 2 seconds. The beacon contains this computer name, a profile ID, the Shoggoth version, the gateway port, the certificate fingerprint, and the model count. The beacon does not contain model names, chats, folder names, or keys. Other Shoggoths that received the beacon and that are paired with this computer connect over HTTPS only. When you remove a pair, Shoggoth revokes that computer key immediately.
+- **Connected servers.** Shoggoth does not include built-in online servers. Shoggoth contacts a server that you connect by address, or that you describe in your own `engines.d` file, only after you connect it. When you send a chat to a model on that server, the chat leaves this computer and goes to that server.
+- **Server keys.** Shoggoth stores keys for connected servers in its settings file. The settings file uses mode `600`.
 
-Apart from search, a chat with a folder runs locally. Pi starts offline, with telemetry and update checks off. It talks only to your local engine. If you add your own extensions, MCP servers or web tools to Pi, those can reach the network.
+Shoggoth and its bundled components can contact these destinations.
 
-**Speech and attachments.** The mic records in the page and sends the audio to `whisper-server` on this computer; nothing is kept after it is transcribed. Read aloud runs Piper on this computer and keeps the WAV only until the page plays it. A file you attach is written to the chat's folder and read there. None of these three contacts a remote service, apart from downloading the engine or voice you asked for.
-
-**Sharing on your local network.** When "Share my models with other Shoggoths on this network" is on, Shoggoth sends a small UDP beacon to port 13309 every 2 seconds. The beacon carries this computer's name, a profile id, the Shoggoth version, the gateway port, the certificate fingerprint and the number of models. It carries nothing else: no model names, no chats, no folder names and no keys. Other Shoggoths that heard the beacon and were paired with this one connect over HTTPS only. Removing a pair stops that computer's key at once, so it cannot reach the shared models again.
-
-**Servers online.** No online service is built in. A server you connect by address, or describe in your own `engines.d` file, is contacted only after you connect it. Chats sent to a model on it leave this computer and go to that server.
-
-Keys for these servers are stored in Shoggoth's settings file, which is kept at mode 600 so only your user account can read it.
-
-Destinations contacted by Shoggoth and its bundled engine:
-
-- **html.duckduckgo.com, api.search.brave.com or api.tavily.com:** only when you let the model search the web. Only the words of that search are sent.
-- **codeload.github.com:** only when you paste a link under Skills, to download that repository's skills.
-- **registry.npmjs.org:** to look for and download Pi updates, and to download a Pi package you install from Shoggoth's pinned list. The automatic-check switch covers the updates.
-- **api.github.com and github.com:** to look for and download Shoggoth and llama.cpp updates (you can switch off the automatic check), to download the llama.cpp builds you install, and to download whisper.cpp for speech to text or Piper for read aloud when you ask for them. Servers you connect under Advanced > Engines are contacted only at the address you gave.
-- **Hugging Face:** your engines download the models you choose from there. Shoggoth also downloads whisper.cpp's speech model from `ggerganov/whisper.cpp` and a Piper voice from `rhasspy/piper-voices` when you set those up. Shoggoth reads a repository's public file list when you add a model by link. Gated models, which need a login, aren't supported yet.
-- **Benchmark and community sites:** the links in **How do I choose a model?** open in your browser only when you click them. Shoggoth never contacts those sites itself.
+- **Search sources:** `api.openalex.org`, `export.arxiv.org`, `api.crossref.org`, `eutils.ncbi.nlm.nih.gov`, `en.wikipedia.org`, `openlibrary.org`, `archive.org`, and `html.duckduckgo.com`. Shoggoth contacts these sources only when you approve a web search. Shoggoth sends only the search words, and the optional OpenAlex email when you provide it.
+- **Web pages:** The site of a page that the model reads. Shoggoth contacts that site only when you approve the page read. Shoggoth fetches that page and the resources that the page loads. For Lightpanda runs, Shoggoth sets `LIGHTPANDA_DISABLE_TELEMETRY=true` and `LIGHTPANDA_DISABLE_CORE_DUMP=1`.
+- **Skill links:** `codeload.github.com`. Shoggoth contacts this site only when you paste a skill link and Shoggoth downloads that repository skills.
+- **npm registry:** `registry.npmjs.org`. Shoggoth uses this site to look for and download Pi updates, and to download Pi packages and their dependencies. Update checks ask for latest package versions. Automatic update checks cover these checks when they are enabled.
+- **GitHub:** `api.github.com`, `github.com`, and `objects.githubusercontent.com`. Shoggoth uses these sites for Shoggoth and llama.cpp updates. You can turn off automatic update checks. Shoggoth also uses GitHub for llama.cpp builds that you install, for Pocket TTS setup when you enable speech mode, and for Lightpanda when you approve page reading. Shoggoth contacts servers that you connect under **Advanced > Engines** only at the address that you provided.
+- **Hugging Face:** Hugging Face model repositories. Engines download models that you choose from Hugging Face. During speech mode setup, or when you turn speech mode on, Pocket TTS downloads the voice model for each selected answer language from `kyutai/pocket-tts-without-voice-cloning`, with no account and no token. When you add a model by link, Shoggoth reads the public file list of that repository. Gated models that require a login are not supported.
+- **Piper voice samples:** `rhasspy.github.io`. Shoggoth contacts this site only when you play a voice sample on the Speech page. Shoggoth fetches each sample once and keeps it.
+- **External links:** Benchmark and community sites linked from **How do I choose a model?**. Your browser opens these sites only when you click them. Shoggoth does not contact these sites by itself.

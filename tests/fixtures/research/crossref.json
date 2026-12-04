@@ -1,0 +1,244 @@
+{
+ "status": "ok",
+ "message-type": "work-list",
+ "message-version": "1.0.0",
+ "message": {
+  "facets": {},
+  "total-results": 5319549,
+  "items": [
+   {
+    "DOI": "10.18653/v1/2024.findings-acl.460",
+    "title": [
+     "Layer-Adaptive Self-Distilled Quantization for Efficient Large Language Model Compression"
+    ],
+    "author": [
+     {
+      "ORCID": "https://orcid.org/0009-0000-3944-8126",
+      "authenticated-orcid": true,
+      "given": "Kosar",
+      "family": "Abdi",
+      "sequence": "first",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "ORCID": "https://orcid.org/0000-0003-2932-7755",
+      "authenticated-orcid": true,
+      "given": "Ahmad",
+      "family": "Mohammadi",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2026
+      ]
+     ]
+    },
+    "abstract": "<jats:p>Background: Large language models (LLMs) have transformed natural language processing, yet their enormous size creates a significant barrier to practical deployment. Running models like LLaMA or Mistral on everyday hardware demands substantial memory, computation, and energy\u2014resources unavailable in many real-world settings. While post-training quantization (PTQ) offers a way to shrink these models without full retraining, existing approaches often treat compression and accuracy as separate problems, leading to disappointing trade-offs between model size and performance.Methods: We introduce Layer-Adaptive Self-Distilled Quantization (LASDQ), a unified framework combining sensitivity-aware mixed-precision allocation with layer-wise self-distillation. Rather than applying uniform bit-widths, LASDQ measures each layer&amp;apos;s sensitivity to quantization, strategically assigning more bits to fragile components while aggressively compressing robust ones. A lightweight self-distillation mechanism keeps the quantized model aligned with its full-precision counterpart\u2014without external datasets or separate teacher models.Results: Across LLaMA-7B/13B, OPT-6.7B, and Mistral-7B, LASDQ consistently outperforms existing PTQ methods. At 4-bit average precision, it closes the perplexity gap to full-precision models to merely 0.06\u20130.24 points, while zero-shot accuracy stays within 0.4\u20130.7% of the original. Inference latency drops by 20\u201335% compared to 8-bit baselines, with model size reduced to just 3.6 GB for LLaMA-7B.Conclusion: LASDQ demonstrates that thoughtful, layer-specific quantization\u2014coupled with internal self-distillation\u2014delivers dramatic compression with minimal accuracy loss, offering a practical path for deploying powerful LLMs on resource-constrained hardware.</jats:p>"
+   },
+   {
+    "DOI": "10.36227/techrxiv.174286524.45842767/v1",
+    "title": [
+     "DOL-LLM - Optimizing Large Language Model Inference with Domain-Specific Adaptations and Efficiency Techniques via Quantization, Pruning, and Distillation"
+    ],
+    "author": [
+     {
+      "ORCID": "https://orcid.org/0009-0000-3276-7335",
+      "authenticated-orcid": false,
+      "given": "Mo",
+      "family": "Ahtasam",
+      "sequence": "first",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2025,
+       3,
+       25
+      ]
+     ]
+    },
+    "abstract": "<jats:p>The rapid advancements in Large Language Models (LLMs) have led to their widespread adoption across various applications. However, their high computational requirements often restrict deployment on resource-limited devices.This research presents a promising Techniques for developing lightweight, domain-specific language models that can operate effectively on resource-constrained devices. The proposed Domain-Oriented Lightweight Large Language Models (DOL-LLM) aims to tackle one of the most significant challenges in modern AI deployment: making powerful language models accessible on edge devices without sacrificing domain expertise or performance. By combining quantization, pruning, and distillation techniques with domain-specific training, this research could significantly advance the practical application of LLMs in resource-limited environments like mobile devices and embedded systems.</jats:p>"
+   },
+   {
+    "DOI": "10.1007/979-8-8688-2607-8_10",
+    "title": [
+     "Model Quantization"
+    ],
+    "author": [
+     {
+      "given": "Bharath Kumar",
+      "family": "Bolla",
+      "sequence": "first",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "given": "Kalpa",
+      "family": "Subbaiah",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "given": "Sashi Kiran",
+      "family": "Kaata",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2026
+      ]
+     ]
+    },
+    "container-title": [
+     "Large Language Model Recipes"
+    ]
+   },
+   {
+    "DOI": "10.14722/ndss.2026.230407",
+    "title": [
+     "Q-MLLM: Vector Quantization for Robust Multimodal Large Language Model Security"
+    ],
+    "author": [
+     {
+      "given": "Wei",
+      "family": "Zhao",
+      "sequence": "first",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "given": "Zhe",
+      "family": "Li",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "given": "Yige",
+      "family": "Li",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "given": "Jun",
+      "family": "Sun",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2026
+      ]
+     ]
+    },
+    "container-title": [
+     "Proceedings 2026 Network and Distributed System Security Symposium"
+    ]
+   },
+   {
+    "DOI": "10.22541/au.177584853.38478918/v1",
+    "title": [
+     "TurboQuant-Pro: Neural-Adaptive Online Vector Quantization for Large Language Models"
+    ],
+    "author": [
+     {
+      "ORCID": "https://orcid.org/0009-0000-0538-3600",
+      "authenticated-orcid": false,
+      "given": "Eric",
+      "family": "Liam",
+      "sequence": "first",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2026,
+       4,
+       10
+      ]
+     ]
+    },
+    "abstract": "<jats:p>Large Language Models (LLMs) exhibit heavytailed and highly non-Gaussian weight distributions, posing a major challenge for online vector quantization. While TurboQuant provides an efficient baseline via random orthogonal rotation and Lloyd-Max quantization, it fails under structural outliers and distributional shifts. In this paper, we present TurboQuant-Pro, a systematic evolution from heuristic-driven quantization toward a fully neural-adaptive framework. We demonstrate that only by fully parameterizing the quantization process can near-lossless compression be achieved. Our final model, TurboQuant-ProV3, reaches a cosine similarity of 0.9957, while the multi-codebook ProV4 further approaches theoretical limits.</jats:p>"
+   }
+  ],
+  "items-per-page": 5,
+  "query": {
+   "start-index": 0,
+   "search-terms": "large language model quantization"
+  }
+ }
+}

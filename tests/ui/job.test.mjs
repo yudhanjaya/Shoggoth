@@ -1,6 +1,6 @@
 // The propose_job tool: it only fills a form in, it clamps what the model sends, and it is absent inside a job. Run: node tests/ui/job.test.mjs
 import assert from "node:assert/strict";
-import register from "../../shoggoth/pi/zest-job.js";
+import register from "../../shoggoth/pi/shoggoth-job.js";
 
 const load = (env) => {
   process.env.SHOGGOTH_JOBS = env;

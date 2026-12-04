@@ -1,29 +1,16 @@
-# Pi packages Shoggoth is willing to install. They run code on this computer, so only this pinned list can be installed.
-# Every entry: name (npm name), version (exact), integrity (the sha512 npm publishes for that version; checked on download),
-# enabled (false until the package has been tested with Shoggoth; Shoggoth won't install a disabled one), and notes.
-# Versions and checksums were read from the npm registry on 2026-11-14. None has been tested with Shoggoth yet.
+# Suggested Pi packages, shown on Advanced > Pi tools before they are installed. The person can install any npm Pi package at their
+# own risk; this list only adds notes on known problems. Each entry has name (the npm name), version (exact) and integrity (the sha512
+# npm publishes for that version). When the person installs that exact version, Shoggoth checks the download against this checksum as
+# well as npm's. Versions and checksums were read from the npm registry on 2026-11-14.
 - name: bun-docx
   version: "0.29.0"
   integrity: sha512-XcWbSok9sKMCuuxHo0i7RGcjndCOjpGD389HCoy9K/RMN4OPEz/4Z/KHk7p0d8eCEhdpjPxeJ9gUdDTh7TPIJA==
-  enabled: false
-  notes: Not for 5.0. Needs Bun, or downloads an unverified binary at run time (docs/plans/pi-packages-review.md).
-- name: "@sttronn/pi-sheets"
-  version: "0.1.2"
-  integrity: sha512-WRjt1w3gk9QJ+toH/vVHfL64J6GTSrSTUEaQ97hUMXQV3jlHk/wazUc35wYKHmR536fo54sDGPmN89FaKG+O1Q==
-  enabled: false
-  notes: Spreadsheets. Check it works under the bundled Node 22.
+  notes: Needs Bun, or downloads an unverified binary at run time. Shoggoth reads .docx and .odt attachments itself now.
 - name: "@tintinweb/pi-subagents"
   version: "0.25.0"
   integrity: sha512-sci2d1EsouqqjKKwPRf/oE/frcFoeZVoczxXPwjMVVU9+BN+dC94VoOa8Xp9lkX7xAGceK6Sm10DXeu7n9Jz7g==
-  enabled: false
-  notes: Not for 5.0. Its subagents run without Shoggoth's approval gate and turn skill discovery back on.
+  notes: Its subagents run without Shoggoth's approval gate and turn skill discovery back on.
 - name: billion-context
   version: "0.1.213"
   integrity: sha512-27GMDHpqImsGev2Pw2JUyWImzJChggJVUqo6RNNeZ4CWFMnuKReQWFghOAZTBU05pmYho/2K0UZ7WWjQ+aBBWQ==
-  enabled: false
-  notes: Not for 5.0. Ungated subagents, its own proxy, cancels compaction, updates itself at run time.
-- name: "@dietrichgebert/ponytail"
-  version: "5.3.3"
-  integrity: sha512-Gq0ESMi1ZkcY+dvH1dyhOzR3+pYQ/LGW39E4dExcCzhaLe1AMPE43sPrW/JbEiaC986dUWeSzs97WfTABLkdDg==
-  enabled: false
-  notes: Code best practices (MIT). Adds /ponytail-review and /ponytail-audit. Check its skill size for small models.
+  notes: Its subagents skip the approval gate. It also runs its own proxy, cancels compaction and updates itself at run time.

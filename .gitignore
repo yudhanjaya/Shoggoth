@@ -2,5 +2,11 @@ build/
 dist/
 __pycache__/
 *.pyc
-shoggoth/vendor/
+shoggoth/vendor/*
 tests/ui/node_modules/
+# local working files, never part of a release
+.claude/
+Claude outputs/
+docs/superpowers/
+*.zsync
+*.AppImage

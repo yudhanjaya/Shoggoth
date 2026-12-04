@@ -1,13 +1,13 @@
-"""Hooking up a provider by hand: an address, a key, an API format, and, if the person wants it, a definition so Shoggoth recognises it
-next time.
+"""Hooking up an engine by hand: an address, a key, an API format, and, if the person wants it, an engine file so Shoggoth recognises
+it next time.
 
 Two halves:
 
 - `probe()` sends one short chat request and one request that offers a tool, and says in plain words what happened ("Chat works · Tool
   calls work", or which part failed). It only reads.
-- `save()` writes the connection (a server the person runs, see servers.py) and, when asked, a definition file in engines.d so the
-  scan names the engine on any port. The definition goes through `engines.clean`, so it can't carry a command, an address that isn't
-  http(s), or a probe path that isn't a plain GET path.
+- `save()` writes the connection (an engine the person runs, see connections.py) and, when asked, an engine file in engines.d so the
+  scan names the engine on any port. The file has no run: section and goes through `engines.clean`, so it can't carry a command, an
+  address that isn't http(s), or a probe path that isn't a plain GET path.
 
 Standard library only.
 """
@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(HERE, "_vendor"))
 import yaml  # noqa: E402
 
 import engines  # noqa: E402
-import servers  # noqa: E402
+import connections  # noqa: E402
 
 TIMEOUT = 20
 CHAT = "Reply with the single word: ready."
@@ -77,7 +77,7 @@ def _tool_for(api):
 
 def request(api, url, model, key="", tools=False):
     """(full url, headers, body) for one chat request in `api`'s own shape. Raises ValueError for a format Shoggoth can't speak."""
-    base = servers.normalise(url)
+    base = connections.normalise(url)
     h = _headers(api, key)
     text = WITH_TOOL if tools else CHAT
     tool = [_tool_for(api)] if tools else None
@@ -187,12 +187,12 @@ def probe(url, key="", api="openai-completions", model="", timeout=TIMEOUT):
     api = api if api in FORMATS else "openai-completions"
     out = {"ok": False, "chat": False, "tools": None, "message": "", "models": [], "ctx": 0, "api": api, "local": False, "model": ""}
     try:
-        base = servers.normalise(url)
+        base = connections.normalise(url)
     except ValueError as e:
         out["message"] = str(e)
         return out
     out["local"] = is_local(base)
-    status, ms = servers.list_models(base, key, None, timeout, api=api)
+    status, ms = connections.list_models(base, key, None, timeout, api=api)
     out["models"] = [m["id"] for m in ms]
     model = str(model or "").strip() or (out["models"][0] if out["models"] else "")
     out["model"] = model
@@ -241,46 +241,30 @@ def _unique(slug, defs):
 
 
 def definition(url, name="", api="openai-completions", local=True, match=None, identify=None, key="optional", hint=""):
-    """The definition file's settings for a server the person set up. Only what engines.py's schema allows."""
+    """The engine file for a server the person set up: what it is, how to recognise it, how to talk to it. It has no run: section, so
+    it can carry no command (engines.py)."""
     api = api if api in engines.APIS else "openai-completions"
     out = {"id": "", "name": (name or "").strip()[:MAX_NAME] or "My server", "category": "local" if local else "hosted",
-           "summary": "A server you set up yourself.", "url": servers.normalise(url),
-           "formats": [{"api": api}], "loads": "fixed", "key": key, "hint": (hint or "").strip()[:300]}
+           "summary": "A server you set up yourself."}
+    detect = {}
     if match:
-        out["match"] = [str(m) for m in match][:8]
+        detect["match"] = [str(m) for m in match][:8]
     if identify:
-        out["identify"] = identify
+        detect["identify"] = identify
+    if detect:
+        out["detect"] = detect
+    out["endpoint"] = {"url": connections.normalise(url), "apis": [{"api": api}], "loads": "fixed", "key": key,
+                       "hint": (hint or "").strip()[:300]}
     return out
-
-
-LEARN_PATHS = ("/props", "/api/version", "/v1/models")
-
-
-def listen_notes(url, found=None):
-    """{match: [process name], identify: [a signature the server gave]}: what the scan saw on this address, for "Recognise this next
-    time?". `found` is a scan result list (tests pass their own); without one the port is looked at."""
-    u = urllib.parse.urlsplit(servers.normalise(url))
-    port = u.port or (443 if u.scheme == "https" else 80)
-    match = []
-    if found is None:
-        try:
-            import scan
-            found = scan.scan()
-        except Exception:  # noqa: BLE001 - the scan is a convenience; a failure just means nothing to learn
-            found = []
-    hit = next((f for f in (found or []) if f.get("port") == port), None)
-    if hit and hit.get("process") and hit["process"] not in ("python", "python3"):
-        match = [hit["process"]]
-    return {"match": match, "identify": [], "port": port}
 
 
 def save(url, key="", api="openai-completions", name="", model="", models=None, ctx=0, local=None, remember=False,
          match=None, identify=None, timeout=TIMEOUT):
-    """Connect the server, and (with `remember`) write a definition so the scan knows it next time.
+    """Connect the server, and (with `remember`) write an engine file so the scan knows it next time.
 
-    Returns {ok, id, server, file, problems}. `problems` is what engines.py said about the definition; when it isn't empty nothing was
+    Returns {ok, id, server, file, problems}. `problems` is what engines.py said about the file; when it isn't empty nothing was
     written at all. Raises ValueError, in plain words, for an address that isn't one."""
-    base = servers.normalise(url)
+    base = connections.normalise(url)
     api = api if api in FORMATS else "openai-completions"
     local = is_local(base) if local is None else bool(local)
     extra = {"api": api, "ctx": int(ctx or 0), "local": local}
@@ -290,27 +274,27 @@ def save(url, key="", api="openai-completions", name="", model="", models=None, 
         problem = _write_definition(d)
         if problem:
             return {"ok": False, "id": "", "server": None, "file": "", "problems": [problem]}
-        preset = d["id"]
+        engine = d["id"]
     else:
-        preset = "other"
-    server = servers.add(preset, base, key, name or d["name"], extra)
+        engine = "other"
+    server = connections.add(engine, base, key, name or d["name"], extra)
     shown = {"id": server["id"], "name": server["name"], "url": server["url"]}
     return {"ok": True, "id": server["id"], "server": shown, "file": d["id"] if remember else "",
             "problems": [], "definition": d if remember else None}
 
 
 def _write_definition(d):
-    """Write one definition under engines.d, after engines.py has approved every key in it. Returns a problem in plain words, or "".
+    """Write one engine file under engines.d, after engines.py has approved every key in it. Returns a problem in plain words, or "".
     The id it was saved under comes back in `d["id"]`."""
     wanted = dict(d, id=_unique(_slug(d.get("name")) or "my-server", engines.definitions()))
     clean, errs = engines.clean(wanted)
     if errs:
         return " ".join(msg for _key, msg in errs)
     folder = engines.user_dir()
-    path = os.path.join(folder, clean["id"] + ".yaml")
+    path = os.path.join(folder, wanted["id"] + ".yaml")
     try:
         os.makedirs(folder, exist_ok=True)
-        text = "# Written by Shoggoth from the Hook up something else form.\n" + yaml.safe_dump(clean, sort_keys=False, allow_unicode=True)
+        text = "# Written by Shoggoth from the Hook up something else form.\n" + yaml.safe_dump(wanted, sort_keys=False, allow_unicode=True)
         with open(path, "w", encoding="utf8") as f:
             f.write(text)
     except OSError as e:
@@ -323,5 +307,5 @@ def _write_definition(d):
         except OSError:
             pass
         return problems[0]["error"]
-    d["id"] = clean["id"]
+    d["id"] = wanted["id"]
     return ""

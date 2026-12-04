@@ -3,7 +3,7 @@
 1. List what is listening: LISTEN sockets from /proc/net/tcp and tcp6, matched to a process through /proc/<pid>/fd for the processes
    Shoggoth may read (the others' ports are still probed, just unnamed).
 2. Ask each port what it is: `GET /v1/models`, then the engine definitions (engines.py) decide, first match wins: the process name, then
-   a signature in a reply, then the category the candidates share ("Specialized inference engine"), else "OpenAI-style server on port N".
+   a signature in a reply, then the category the candidates share ("Specialised inference engine"), else "OpenAI-style server on port N".
 3. Read the context length the definition says where to find.
 
 It only reads and sends GETs. It never starts or stops anything, never looks at other computers, and runs only when asked (start-up,
@@ -24,9 +24,9 @@ import urllib.request
 import engines
 import hf
 import llamacpp
-import provbase
+import enginebase
 import recs
-import servers
+import connections
 import store
 
 PROC = "/proc"
@@ -34,7 +34,7 @@ TIMEOUT = 1.5
 WORKERS = 8
 FRESH = 20                                  # seconds a scan is reused when the page opens the picker again
 TEXT_LIMIT = 64 * 1024                     # bytes of a plain-text reply a signature may look through
-LABELS = {"specialized": "Specialized inference engine", "local": "Local inference engine", "hosted": "Hosted service",
+LABELS = {"specialized": "Specialised inference engine", "local": "Local inference engine", "hosted": "Hosted service",
           "shared": "Inference engine"}
 _lock = threading.Lock()
 _last = {"at": 0.0, "found": []}
@@ -181,7 +181,7 @@ def _signature_hit(sig, fetch):
         v = head.get(sig["header"].lower(), "")
         return (sig["equals"].lower() == v.lower() if "equals" in sig else sig["contains"].lower() in v.lower()) if v else False
     if "json" in sig:
-        got = [x for x in provbase.jpath(d, sig["json"]) if x is not None] if d is not None else []
+        got = [x for x in enginebase.jpath(d, sig["json"]) if x is not None] if d is not None else []
         if "equals" in sig:
             return any(str(x) == sig["equals"] for x in got)
         if "contains" in sig:
@@ -326,20 +326,22 @@ def _look(s, defs, timeout):
     dd = next((x for x in defs if x["id"] == who["engine"]), None)
     if dd and dd["context"]:
         st, _, cd, _t = _get(base, dd["context"]["path"], timeout=timeout)
-        got = [x for x in provbase.jpath(cd, dd["context"]["json"]) if isinstance(x, int) and not isinstance(x, bool) and x > 0] if st == 200 and cd is not None else []
+        got = [x for x in enginebase.jpath(cd, dd["context"]["json"]) if isinstance(x, int) and not isinstance(x, bool) and x > 0] if st == 200 and cd is not None else []
         ctx = got[0] if got else 0
     models = [{"id": str(m["id"]), "title": recs.title_for(str(m["id"])) or str(m["id"]), "ctx": _ctx_of(m) or ctx} for m in items]
     chat, role = classify(items)
     if not items and who["how"] not in ("process", "signature") and (status == 200 or not d):
         role = "other"          # unnamed with nothing to offer, or a bare 401 with no body (OpenAI-style servers explain themselves): not a card
-    r = dict(s, url=base, chat_models=chat, role=role, preset=who["engine"] or "other", needs_key=status in (401, 403), models=models, context=ctx, **who)
+    r = dict(s, url=base, chat_models=chat, role=role, needs_key=status in (401, 403), models=models, context=ctx, **who)
     r["explain"] = _explain(r)
     return r
 
 
 def scan(proc=PROC, defs=None, own_ports=(), timeout=TIMEOUT):
     """The inference servers listening here, not counting Shoggoth's own: [{port, host, url, pid, process, cmd, engine, name, category, how,
-    candidates, preset, needs_key, models: [{id, ctx}], chat_models, role, context, explain}], by port."""
+    candidates, needs_key, models: [{id, ctx}], chat_models, role, context, explain}], by port."""
+    if os.environ.get("SHOGGOTH_SCAN", "").lower() == "off":       # screenshots (packaging/dev/screenshots): show nothing of this computer's
+        return []
     defs = engines.definitions() if defs is None else defs
     mine = set(own_ports)
     socks = [s for s in listening(proc) if s["port"] not in mine and s["pid"] != os.getpid()]
@@ -401,9 +403,9 @@ def _items(ids, source_id, own, loaded, fallback_ctx=0, state="available"):
 
 def _state(entry, defs, ctx_by_model=None):
     api = entry.get("api", "")
-    r = servers.probe(entry["url"], entry.get("key", ""), pin=entry.get("fp"), api=api) if api else \
-        servers.probe(entry["url"], entry.get("key", ""), pin=entry.get("fp"))
-    d = next((x for x in defs if x["id"] == entry.get("preset")), None) or {}
+    r = connections.probe(entry["url"], entry.get("key", ""), pin=entry.get("fp"), api=api) if api else \
+        connections.probe(entry["url"], entry.get("key", ""), pin=entry.get("fp"))
+    d = next((x for x in defs if x["id"] == entry.get("engine")), None) or {}
     host = (urllib.parse.urlsplit(entry["url"]).hostname or "").lower()
     cloud = d.get("category") == "hosted"
     state = "needs_key" if r["needs_key"] else "ready" if r["reachable"] else "offline"
@@ -414,8 +416,8 @@ def _state(entry, defs, ctx_by_model=None):
     items = _items(ids, entry["id"], False, (), fallback, "offline" if state == "offline" else "available")
     for it in items:
         it["ctx"] = (ctx_by_model or {}).get(it["model"]) or fallback
-    return {"id": entry["id"], "kind": "cloud" if cloud else "shoggoth" if entry.get("preset") == "shoggoth" else "engine",
-            "name": entry.get("name") or entry["id"], "engine": entry.get("preset", ""), "preset": entry.get("preset", ""),
+    return {"id": entry["id"], "kind": "cloud" if cloud else "shoggoth" if entry.get("engine") == "shoggoth" else "engine",
+            "name": entry.get("name") or entry["id"], "engine": entry.get("engine", ""),
             "url": entry["url"], "state": state, "models": len(ids), "items": items,
             "loads": d.get("loads", "fixed"), "leaves_computer": cloud or (entry.get("local") is False) or
             (entry.get("local") is None and host not in ("127.0.0.1", "localhost", "::1")),
@@ -431,9 +433,9 @@ def sources(own_ports=(), fresh=False, include_other=False, **kw):
     found, when = latest(own_ports, fresh, **kw)
     defs = engines.definitions()
     have = []
-    for h in servers.all():
+    for h in connections.all():
         try:
-            servers.normalise(h["url"])
+            connections.normalise(h["url"])
         except ValueError:
             continue                                  # a malformed stored address is skipped, not fatal
         have.append(h)
@@ -442,26 +444,9 @@ def sources(own_ports=(), fresh=False, include_other=False, **kw):
     for s, entry in zip(srcs, have):
         if entry.get("local") is not None:
             s["leaves_computer"] = not bool(entry["local"])
-    canon = {servers._canon(servers.normalise(h["url"])) for h in have}
-    return {"sources": srcs, "found": [f for f in found if servers._canon(f["url"]) not in canon and (include_other or f.get("role", "chat") == "chat")], "scanned_at": when,
+    canon = {connections._canon(connections.normalise(h["url"])) for h in have}
+    return {"sources": srcs, "found": [f for f in found if connections._canon(f["url"]) not in canon and (include_other or f.get("role", "chat") == "chat")], "scanned_at": when,
             "problems": engines.problems()}
-
-
-def connected_state(sid):
-    """ready, needs_key or offline for one connected source id, without a full scan. Empty for an id Shoggoth doesn't have."""
-    entry = servers.get(sid)
-    if not entry:
-        return ""
-    r = servers.probe(entry["url"], entry.get("key", ""), pin=entry.get("fp"), api=entry.get("api", "")) if entry.get("api") else \
-        servers.probe(entry["url"], entry.get("key", ""), pin=entry.get("fp"))
-    return "needs_key" if r["needs_key"] else "ready" if r["reachable"] else "offline"
-
-
-def last_known(sid):
-    """{ids, state}: the model ids a connected source served when it was last asked, and how it answered."""
-    with _lock:
-        k = dict(_known.get(sid) or {})
-    return {"ids": list(k.get("ids") or []), "state": k.get("state", ""), "at": k.get("at", 0)}
 
 
 def forget():

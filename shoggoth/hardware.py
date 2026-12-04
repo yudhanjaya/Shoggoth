@@ -221,6 +221,25 @@ def drm_clients(by_slot, proc="/proc"):
     return cached("drm-clients", 4, scan)
 
 
+KFD = "/sys/class/kfd/kfd/topology/nodes"
+
+
+def amd_gfx_targets(base=KFD):
+    """The gfx names (gfx1030, gfx1100 ...) of this computer's AMD compute chips, read from the amdkfd driver. Empty when the
+    driver isn't loaded, which means ROCm can't use the card either."""
+    out = []
+    try:
+        nodes = sorted(os.listdir(base))
+    except OSError:
+        return out
+    for n in nodes:
+        m = re.search(r"^gfx_target_version\s+(\d+)", _read(os.path.join(base, n, "properties")), re.M)
+        v = int(m.group(1)) if m else 0
+        if v:                                       # 0 is the processor's own node
+            out.append("gfx%d%x%x" % (v // 10000, v // 100 % 100, v % 100))
+    return out
+
+
 def all_gpus():
     return nvidia_gpus() + amd_gpus()
 
@@ -322,7 +341,7 @@ def info(mode, version):
         "devices_assumed": False,
         "needs_backend": b is None,
         "mode": mode,
-        "zest": version,
+        "shoggoth": version,
     }
 
 

@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04          # what the AppImage is built on, and the oldest system 5.0 supports (glibc 2.39)
+    runs-on: ubuntu-24.04          # what the AppImage is built on (it runs on glibc 2.34 and newer)
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5

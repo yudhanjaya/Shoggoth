@@ -14,14 +14,16 @@ DEFAULTS = {
     # Shoggoth's own llama.cpp: backend (cpu, vulkan, cuda12, cuda13, rocm; "" = the newest build here), tag (a pinned build, "" = newest),
     # device (llama.cpp's name, like cuda0; "" = all), max_loaded (keep up to N models loaded), enabled (false turns it off)
     "llamacpp": {"backend": "", "tag": "", "device": "", "max_loaded": 1},
-    "search": {"enabled": True, "provider": "duckduckgo", "brave_key": "", "tavily_key": ""},   # the model may search the web; every search still asks first
+    "search": {"enabled": True, "email": "", "ask": True},   # the model may search the web; ask: every search asks first unless the person turned that off. email: optional, sent to OpenAlex
     # Read aloud with Piper (tts.py): off until someone turns it on, with one of the voices it offers.
     "tts": {"enabled": False, "voice": ""},
     "chat": {"ctx": "auto"},  # the context window chats ask for: "auto" (the most that fits, per model) or a number of tokens
-    "pi": {"version": ""},   # which Pi (the agent) to run: "" = newest, "bundled" = the one that came with Shoggoth, or a version number
-    "servers": [],                 # servers the person connected under Advanced > Engines: [{id, preset, name, url, key}]
+    "pi": {"version": ""},
+    # Pi tools (pinned Pi packages, Advanced > Pi tools): `on` loads them at all; `off` names installed ones the person switched off.
+    "pi_tools": {"on": True, "off": []},   # which Pi (the agent) to run: "" = newest, "bundled" = the one that came with Shoggoth, or a version number
+    "connections": [],             # engines the person runs and connected under Advanced > Engines: [{id, engine, name, url, key}]
     "library": {"root": ""},       # where every model lives (the person chooses it once)
-    "providers": {},               # per engine: its own settings, and the fingerprint of a user-added one that was approved
+    "engines": {},                 # per engine: its own settings, and the fingerprint of one you added that you allowed to run
     "models": {"storage": "hf", "custom_dir": "", "imports": []},
     # The door for other apps: its own port, always needs the key, this computer only unless `lan` is on.
     "gateway": {"enabled": True, "port": 13308, "api_key": "", "lan": False, "capture": False},
@@ -37,29 +39,9 @@ class Settings(dict):
     _base = None
 
 
-def _legacy_env():
-    """Shoggoth used to be called Zest. A ZEST_* variable still works: it stands in for its SHOGGOTH_* name when that is unset.
-    Runs when this module is imported, before anything reads the environment, and the Pi extensions inherit the result."""
-    for k, v in list(os.environ.items()):
-        if k.startswith("ZEST_"):
-            os.environ.setdefault("SHOGGOTH_" + k[5:], v)
-
-
-_legacy_env()
-
-
 def _xdg(var, fallback):
-    """The folder under XDG `var`. A `zest` folder left from before the rename is moved to `shoggoth` the first time; if the move
-    fails (another program has it open, a read-only disk), the old folder is used where it is."""
-    base = os.environ.get(var) or os.path.expanduser(fallback)
-    new, old = os.path.join(base, "shoggoth"), os.path.join(base, "zest")
-    if not os.path.exists(new) and os.path.isdir(old):
-        try:
-            os.rename(old, new)
-            print("Moved %s to %s (Zest is called Shoggoth now)." % (old, new), flush=True)
-        except OSError:
-            return old
-    return new
+    """Shoggoth's folder under XDG `var` (or the fallback when it is unset)."""
+    return os.path.join(os.environ.get(var) or os.path.expanduser(fallback), "shoggoth")
 
 
 def _usable(path, kind):
@@ -77,7 +59,7 @@ def _usable(path, kind):
 
 
 def config_dir():
-    return os.environ.get("SHOGGOTH_CONFIG_DIR") or _usable(_xdg("XDG_CONFIG_HOME", "~/.config"), "config")      # ZEST_*_DIR: for tests, so other programs keep their own folders
+    return os.environ.get("SHOGGOTH_CONFIG_DIR") or _usable(_xdg("XDG_CONFIG_HOME", "~/.config"), "config")      # SHOGGOTH_*_DIR: for tests, so other programs keep their own folders
 
 
 def data_dir():
@@ -107,10 +89,33 @@ def _read():
             _merge(s, json.load(f))
     except (OSError, ValueError):
         pass
+    _carry_over(s)
+    search = s.get("search")
+    if isinstance(search, dict):
+        for k in ("provider", "brave_key", "tavily_key"):
+            search.pop(k, None)      # the search keys are gone: the research sources need none, and a saved key is dropped on load
     c = s.get("chat") if isinstance(s.get("chat"), dict) else {}
     if c.get("ctx") == OLD_DEFAULT_CTX and not c.get("ctx_set"):
         c["ctx"] = "auto"            # 4.x wrote 128k as the default; only a size picked in the chat bar (ctx_set) stays fixed
     return s
+
+
+def _carry_over(s):
+    """5.0 beta called the connections `servers` (each naming its engine as `preset`) and the per-engine settings `providers`."""
+    old = s.pop("servers", None)
+    if isinstance(old, list) and old and not s.get("connections"):
+        s["connections"] = [{("engine" if k == "preset" else k): v for k, v in h.items()} if isinstance(h, dict) else h for h in old]
+    for h in s.get("connections") or []:
+        if isinstance(h, dict) and "preset" in h:
+            h.setdefault("engine", h.pop("preset"))
+    old = s.pop("providers", None)
+    if isinstance(old, dict):
+        mine = s["engines"] if isinstance(s.get("engines"), dict) else s.setdefault("engines", {})
+        for k, v in old.items():
+            if isinstance(v, dict) and isinstance(mine.get(k), dict):
+                mine[k] = dict(v, **mine[k])
+            else:
+                mine.setdefault(k, v)
 
 
 def load():

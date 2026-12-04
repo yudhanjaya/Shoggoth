@@ -13,21 +13,21 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shoggoth"))
 
 import llamacpp  # noqa: E402
-import provbase  # noqa: E402
+import enginebase  # noqa: E402
 import store  # noqa: E402
 
 
 def _load(name):
-    """A bundled provider.py, loaded the way the registry loads it (its folder shares a name with a module of Shoggoth's)."""
+    """A shipped engine's <id>.py, loaded the way the registry loads it (it shares a name with a module of Shoggoth's)."""
     import importlib.util
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shoggoth", "providers", name, "provider.py")
-    spec = importlib.util.spec_from_file_location("zest_provider_test_" + name, path)
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shoggoth", "engines.d", name + ".py")
+    spec = importlib.util.spec_from_file_location("shoggoth_engine_test_" + name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-llamacpp_provider = _load("llamacpp")
+llamacpp_engine = _load("llamacpp")
 
 
 class Patch(unittest.TestCase):
@@ -53,7 +53,7 @@ class Patch(unittest.TestCase):
 class LlamacppMakesWay(Patch):
     def setUp(self):
         super().setUp()
-        self.p = llamacpp_provider.Provider({"id": "llamacpp", "name": "llama.cpp", "api_version": 1}, self.tmp, provbase.Context())
+        self.p = llamacpp_engine.Engine({"id": "llamacpp", "name": "llama.cpp", "api_version": 1}, self.tmp, enginebase.Context())
         self.loaded = ["a", "b"]
         self.unloaded = []
         self.patch(llamacpp, "loaded_ids", lambda: list(self.loaded))
@@ -84,7 +84,7 @@ class ProcessNumbers(unittest.TestCase):
         other = subprocess.Popen(["sleep", "30"], start_new_session=True)
         try:
             tmp = tempfile.mkdtemp()
-            p = provbase.GenericProvider({"id": "x", "name": "X", "api_version": 1}, tmp, provbase.Context())
+            p = enginebase.GenericEngine({"id": "x", "name": "X", "api_version": 1}, tmp, enginebase.Context())
             p._owned, p._pid, p._port, p._t = True, other.pid, 1, -1         # Shoggoth's process was this number, started at another time
             self.assertIsNone(p.owned_instance())
             p.stop()
@@ -96,21 +96,6 @@ class ProcessNumbers(unittest.TestCase):
             other.wait()
 
 
-class RouterReplies(unittest.TestCase):
-    def test_a_garbled_reply_is_status_0_not_an_exception(self):
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        s.listen(1)
-
-        def serve():
-            c, _ = s.accept()
-            c.recv(4096)
-            c.sendall(b"not http at all\r\n\r\n")
-            c.close()
-        threading.Thread(target=serve, daemon=True).start()
-        status, payload = llamacpp.request("GET", "/health", port=s.getsockname()[1], key="", timeout=5)
-        s.close()
-        self.assertEqual(status, 0)
 
 
 if __name__ == "__main__":

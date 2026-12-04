@@ -1,8 +1,8 @@
 """The model library: one list of every model on this computer, whichever engine runs it.
 
-Shoggoth reads each model file's own header (gguf.py), asks every provider whether it can run the file and how much room it needs,
-sorts the model into a tier (Small, Medium, Large) and picks the provider that serves it. Where files live is one folder the
-person chooses (the Models folder); downloads go in its llamacpp/ subfolder (lemonade/ holds what Lemonade fetched in 4.x), and Shoggoth keeps small per-engine "views" (folders of
+Shoggoth reads each model file's own header (gguf.py), asks every engine whether it can run the file and how much room it needs,
+sorts the model into a tier (Small, Medium, Large) and picks the engine that serves it. Where files live is one folder the
+person chooses (the Models folder); downloads go in its llamacpp/ subfolder, and Shoggoth keeps small per-engine "views" (folders of
 links) so an engine is only ever shown files it can run. Nothing is copied or moved. Standard library only.
 """
 import json
@@ -16,7 +16,7 @@ import gguf
 import hardware
 import modelmeta
 import modelscan
-import provbase
+import enginebase
 import recs
 import registry
 import store
@@ -24,7 +24,7 @@ import store
 TIERS = ("small", "medium", "large")
 TIER_LABEL = {"small": "Small", "medium": "Medium", "large": "Large"}
 SMALL_GB, MEDIUM_GB = 10, 24             # graphics memory a model needs: under 10 is Small, up to 24 Medium, beyond that Large
-SUBDIRS = ("llamacpp", "lemonade")      # read under the person's Models folder; only the first is made (lemonade/ is what 4.x downloaded)
+SUBDIRS = ("llamacpp",)      # read under the person's Models folder
 _index = {"loaded": False, "d": {}}
 
 
@@ -85,7 +85,7 @@ def set_root(path):
         raise ValueError("Choose a folder for your models, not the whole disk.")
     try:
         os.makedirs(os.path.join(path, SUBDIRS[0]), exist_ok=True)
-        probe = os.path.join(path, ".zest-write-test")
+        probe = os.path.join(path, ".shoggoth-write-test")
         with open(probe, "w") as f:
             f.write("ok")
         os.remove(probe)
@@ -94,7 +94,7 @@ def set_root(path):
     s = store.load()
     s.setdefault("library", {})["root"] = path
     store.save(s)
-    registry.reload()                                         # providers read the library folder through their context
+    registry.reload()                                         # engines read the library folder through their context
     return path
 
 
@@ -188,7 +188,7 @@ def _entries_in(folder, label, owner):
 
 # ---------------------------------------------------------------- the catalog
 def sources(reg=None):
-    """[(folder, label, owner provider id or None)] the catalog reads: each provider's own folders, the library root's, and folders
+    """[(folder, label, owner engine id or None)] the catalog reads: each engine's own folders, the library root's, and folders
     the person has brought in (Settings > models). Nothing else is scanned: Shoggoth does not go through Downloads uninvited."""
     reg = reg or registry.default()
     out, seen = [], set()
@@ -228,12 +228,12 @@ def _tier(size_gb, only_large):
 
 
 def catalog(reg=None, machine=None, refresh=False):
-    """Every model, with who can run it, what it needs, its tier, the provider chosen to serve it and whether it fits here.
+    """Every model, with who can run it, what it needs, its tier, the engine chosen to serve it and whether it fits here.
 
-    [{id, title, files, size_bytes, architecture, quant, context, vision, mtp, folder, source, tier, provider, providers, need_gb, fit, why, ids}]"""
+    [{id, title, files, size_bytes, architecture, quant, context, vision, mtp, folder, source, tier, engine, engines, need_gb, fit, why, ids}]"""
     reg = reg or registry.default()
     machine = machine or hardware.machine()
-    found, seen_real, errors = {}, set(), []
+    found, seen_real = {}, set()
     for folder, label, owner in sources(reg):
         for e in _entries_in(folder, label, owner):
             key = os.path.realpath(e["files"][0])
@@ -262,7 +262,7 @@ def catalog(reg=None, machine=None, refresh=False):
         cap = {p.id: ((True, "") if p.id == listed_by else p.can_run(e) if not listed_by else (False, "%s can't use a model it manages itself." % p.name)) for p in reg.all()}
         runnable = [p for p in reg.all() if cap[p.id][0]]
         if not runnable:
-            e = dict(e, tier="", provider=None, providers={k: {"ok": ok, "reason": r} for k, (ok, r) in cap.items()}, need_gb=None, fit="no",
+            e = dict(e, tier="", engine=None, engines={k: {"ok": ok, "reason": r} for k, (ok, r) in cap.items()}, need_gb=None, fit="no",
                      why="No engine here can run this kind of model (%s)." % (e["architecture"] or "unknown"), ids={})
             e["id"] = key
             e["ref"], e["engine_name"] = "", ""
@@ -278,8 +278,8 @@ def catalog(reg=None, machine=None, refresh=False):
         e = dict(e, ids=ids, **pick_context(dict(e, ids=ids), machine, chosen, ids.get(chosen.id) if chosen.id == "llamacpp" else None))      # the window it will be loaded with, and what that costs
         fit, why = chosen.fit(e, machine)
         names = [e.get("title"), e.get("stem"), e.get("id")] + list((ids or {}).values())
-        out.append(dict(e, id=key, title=recs.title_for(*names) or e.get("title") or e.get("stem") or "", tier=tier, provider=chosen.id, need_gb=chosen.need_gb(e), fit=fit, why=why,
-                        providers={k: {"ok": ok, "reason": r} for k, (ok, r) in cap.items()}, ids=ids,
+        out.append(dict(e, id=key, title=recs.title_for(*names) or e.get("title") or e.get("stem") or "", tier=tier, engine=chosen.id, need_gb=chosen.need_gb(e), fit=fit, why=why,
+                        engines={k: {"ok": ok, "reason": r} for k, (ok, r) in cap.items()}, ids=ids,
                         ref=chosen.ref(ids[chosen.id]) if ids.get(chosen.id) else "", engine_name=chosen.name))
     order = {t: i for i, t in enumerate(TIERS)}
     out.sort(key=lambda m: (order.get(m["tier"], 9), (m["need_gb"] or 0), m["title"].lower()))
@@ -288,7 +288,6 @@ def catalog(reg=None, machine=None, refresh=False):
 
 # ---------------------------------------------------------------- the context window, and where the experts go
 CTX_STEPS = (16384, 32768, 65536, 131072)        # what "auto" picks from, besides the model's own maximum
-FALLBACK_CTX = 131072                            # a model that doesn't say what it can do
 
 
 def _meta_for(e, key):
@@ -301,7 +300,7 @@ def _meta_for(e, key):
 
 def record_measured(model_id, gb, ctx=None):
     """Remember how much memory a load of this model really took (model, conversation and working buffers, in GB) at this context.
-    The estimate for the same model at the same context then uses it (provbase need_gb). Call it after a load, with the sum of the
+    The estimate for the same model at the same context then uses it (enginebase need_gb). Call it after a load, with the sum of the
     buffer sizes llama-server reports or the memory the process holds."""
     if not model_id or not gb or gb <= 0:
         return
@@ -326,7 +325,7 @@ def _moe_layers_for(e, machine, ctx, cache=None):
     if not layers or not share:
         return None
     size = e.get("size_bytes", 0) / 1e9 * 1.1
-    over = size + gguf.kv_cache_gb(e.get("attn"), ctx, cache_type=cache or _cache_type(e)) - provbase.gpu_room(machine)
+    over = size + gguf.kv_cache_gb(e.get("attn"), ctx, cache_type=cache or _cache_type(e)) - enginebase.gpu_room(machine)
     if over > size * share:
         return None
     return max(1, min(layers, math.ceil(layers * over / (size * share))))
@@ -351,6 +350,7 @@ def pick_context(e, machine, chosen, preset_id=None):
     cfg = (store.load().get("chat") or {}).get("ctx")
     saved = {}
     if preset_id:
+        _store_headroom(preset_id, _meta_for(e, "headroom_gb") or 0)
         try:
             saved = llamacpp.read_presets().get(preset_id) or {}
         except Exception:  # noqa: BLE001
@@ -425,6 +425,46 @@ def _store_auto(preset_id, ctx, moe, own_moe):
         pass
 
 
+HEADROOM_KEYS = ("fit", "fit-target")
+
+
+def _store_headroom(preset_id, gb):
+    """The model's "leave N GB free" setting (Models > the model's card), as llama.cpp's own fitting in its presets section:
+    `fit = on` and `fit-target = <N GB in MiB>`, the margin llama.cpp keeps free on every card when it places layers. Without the
+    setting (or at 0) both keys go, and llama.cpp keeps its own margin of 1 GiB a card. llama.cpp fits only what isn't set, so a
+    pinned n-gpu-layers (say, a tuned one) still wins. Writes only when something changed; True when it did."""
+    try:
+        import llamacpp
+        presets = llamacpp.read_presets()
+        sec = dict(presets.get(preset_id) or {})
+        before = dict(sec)
+        if gb and float(gb) > 0:
+            sec["fit"], sec["fit-target"] = "on", str(int(round(float(gb) * 1024)))
+        else:
+            for k in HEADROOM_KEYS:
+                sec.pop(k, None)
+        if sec == before:
+            return False
+        presets = {k: v for k, v in presets.items() if k != "*"}
+        presets[preset_id] = sec
+        llamacpp.write_presets(presets, llamacpp.DEFAULTS)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def apply_headroom():
+    """After someone changed a model's headroom: write every model's setting into the presets (catalog() does it, model by model,
+    through pick_context), and have a running llama.cpp read them again. It takes effect the next time the model loads."""
+    catalog()
+    import llamacpp
+    try:
+        if llamacpp.running():
+            llamacpp.reload()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # ---------------------------------------------------------------- per-engine views
 VIEW_MANIFEST = ".shoggoth-links.json"
 
@@ -464,7 +504,7 @@ def sync_views(entries=None, reg=None):
     """Keep <Shoggoth data folder>/views/<engine>/ holding links to exactly the files that engine should be shown: those routed to it that it doesn't
     already keep itself. A single file is linked as <stem>.gguf; a split model or one with a vision projector gets a folder <stem>/ of links
     (that is how llama.cpp's router reads them). Only what this function made (listed in the folder's .shoggoth-links.json) is ever changed or
-    removed, so links other parts of Shoggoth put there (migrate5's) stay, and a file one of them already shows is not shown twice. Only links
+    removed, so links other parts of Shoggoth put there stay, and a file one of them already shows is not shown twice. Only links
     are ever created or removed, never real files. Returns {engine: view folder}."""
     reg = reg or registry.default()
     entries = entries if entries is not None else catalog(reg)
@@ -478,7 +518,7 @@ def sync_views(entries=None, reg=None):
         own = [os.path.realpath(path) for path, _ in p.model_folders()]
         want = {}
         for e in entries:
-            if e.get("provider") != p.id or not e.get("complete", True) or not e.get("files"):
+            if e.get("engine") != p.id or not e.get("complete", True) or not e.get("files"):
                 continue
             if any(os.path.realpath(f).startswith(o + os.sep) for f in e["files"] for o in own):
                 continue                                       # the engine keeps this one itself
@@ -563,7 +603,7 @@ def recommend_fits(entries, reg=None, machine=None, cat=None):
     for it in entries:
         it = dict(it)
         e = next((by_name[str(n)] for n in [it.get("id")] + list(it.get("also") or []) if str(n) in by_name), None)
-        if e and e.get("provider"):                    # an engine here can run the file that is on disk
+        if e and e.get("engine"):                    # an engine here can run the file that is on disk
             for k in ("fit", "why", "need_gb", "ctx", "ctx_why"):
                 if e.get(k) is not None:
                     it[k] = e[k]

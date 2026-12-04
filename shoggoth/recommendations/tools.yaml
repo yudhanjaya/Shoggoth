@@ -21,7 +21,7 @@
 #               json: {...}                          a config file to copy. In it, "{base_url}", "{key}", "{model}" and
 #                                                    "{model_name}" become Shoggoth's address, key and a model (names too).
 #             plus help: one line on where it goes.
-#   provider  for an engine: the id of its folder under providers/, so its card on Advanced > Engines shows these links.
+#   engine    for an engine: its id (its file in engines.d), so its card on Advanced > Engines shows these links.
 
 version: 1
 
@@ -29,7 +29,7 @@ version: 1
 places:
   library: {title: "Make any model better: a harness and skills", blurb: A model gets much more useful when it can search the web and follow skills.}
   server: {title: Connect an app}
-  engines: {title: Other engines, blurb: Other programs that run models. Add one under Add an engine below.}
+  engines: {title: Engines you could add, blurb: Other programs that run models. Each says what it is good at and where to get it.}
   guides: {title: Where to compare models}
 
 tools:
@@ -64,22 +64,6 @@ tools:
     connect:
       help: In Hermes, choose a custom OpenAI-compatible endpoint and enter these three values.
       fields: [base_url, key, model]
-
-  # ------------------------------------------------------------ engines (their own settings live in providers/<id>/provider.yaml)
-  - id: lemonade
-    name: Lemonade
-    kind: engine
-    provider: lemonade
-    links: [{label: lemonade-server.ai, url: "https://lemonade-server.ai/"}]
-
-  - id: llama-cpp
-    name: llama.cpp server
-    kind: engine
-    take: >-
-      The engine underneath most local AI. Shoggoth comes with a ready example: run
-      `providers new llama-server --from llama-server` and follow [the ten-minute guide](https://github.com/yudhanjaya/Shoggoth/blob/main/docs/ENGINES.md).
-    links: [{label: llama.cpp on GitHub, url: "https://github.com/ggml-org/llama.cpp"}]
-    show: [engines]
 
   # ------------------------------------------------------------ other apps the Server page recognises by name
   - {id: open-webui, name: Open WebUI, kind: app, detect: ["open[- ]?webui"]}

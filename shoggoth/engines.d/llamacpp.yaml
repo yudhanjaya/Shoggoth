@@ -1,0 +1,38 @@
+# llama.cpp, set up and run by Shoggoth: the engine for models on this computer.
+# Shoggoth downloads the official build for your graphics card and runs llama-server in router mode (shoggoth/llamacpp.py).
+# The code beside this file, llamacpp.py, does what YAML can't say. No file of yours may use the id llamacpp.
+id: llamacpp
+name: llama.cpp
+summary: Runs models on this computer. Shoggoth sets it up for your graphics card and keeps it updated.
+tier: small-medium
+api_version: 1
+
+detect:
+  binaries: [llama-server]
+  health: {path: /health}
+
+run:
+  mode: managed
+  # llamacpp.py starts it through llamacpp.start (router mode, its own port, key and presets); this line is what that comes to
+  start: ["{bin}", --host, "127.0.0.1", --port, "{port}", --models-dir, "{data}/views/llamacpp"]
+  ready: {path: /health, timeout: 60}
+  stop_grace_secs: 20
+
+endpoint:
+  base_url: "http://127.0.0.1:{port}/v1"
+  models: {path: /models, id: "$.data[*].id"}
+
+models:
+  formats: [gguf]
+  view: true                     # the router reads <data>/views/llamacpp: links to every library file routed to it
+
+memory:
+  group: gpu
+  exclusive: false
+  max_loaded: 1
+  start_estimate: {seconds: 10}
+
+capabilities:
+  context: per-load
+  multi_model: true
+  tuning: {builtin: llama-bench}

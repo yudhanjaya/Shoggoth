@@ -1,17 +1,53 @@
-# A definition is data: it names an engine and says how to recognise it. It can start, install or run nothing, and engines.py refuses any key outside its schema.
+# llama.cpp's own llama-server, as it comes. As shipped this file only names it: the scan recognises one you run (detect), and Connect a
+# server knows its usual address (endpoint).
+#
+# It is also the proof that an engine Shoggoth runs can be one YAML file. The run: section is a recipe: Shoggoth never runs a shipped one.
+# To have Shoggoth start a llama-server you installed and serve any GGUF in your library with it, one model at a time:
+#   Shoggoth.AppImage engines new llama-server --from llama-server
+# then point SHOGGOTH_LLAMA_SERVER at the program (or put llama-server on your PATH), and press Reload under Advanced > Engines.
+# Shoggoth asks once before it runs it.
 id: llama-server
 name: llama.cpp server
 category: local
 summary: The server that comes with llama.cpp. It serves the model it was started with.
-url: http://127.0.0.1:9931
-ports: [9931]
-match: [llama-server, ik_llama-server]
-identify:
-  - {path: /v1/models, json: "$.data[*].owned_by", equals: llamacpp}
-formats:
-  - {api: openai-completions}
-context: {path: /props, json: "$.default_generation_settings.n_ctx"}
-loads: fixed
-key: optional
+tier: small-medium
 docs: https://github.com/ggml-org/llama.cpp
-hint: "llama-server's usual address is 127.0.0.1:9931. Change it with --port when you start it."
+detect:
+  ports: [9931]
+  match: [llama-server, ik_llama-server]
+  identify:
+    - {path: /v1/models, json: "$.data[*].owned_by", equals: llamacpp}
+  binaries: [$SHOGGOTH_LLAMA_SERVER, llama-server, ~/.local/bin/llama-server, ~/llama.cpp/build/bin/llama-server]
+  health: {path: /health}
+endpoint:
+  url: http://127.0.0.1:9931
+  apis:
+    - {api: openai-completions}
+  context: {path: /props, json: "$.default_generation_settings.n_ctx"}
+  loads: fixed
+  key: optional
+  hint: "llama-server's usual address is 127.0.0.1:9931. Change it with --port when you start it."
+  base_url: "http://127.0.0.1:{port}/v1"
+  models: {path: /v1/models, id: "$.data[*].id"}
+
+run:
+  mode: managed
+  start: ["{bin}", --model, "{model_file}", --alias, "{model}", --host, "{host}", --port, "{port}", --ctx-size, "{context}", --jinja, -ngl, "99"]
+  ready: {path: /health, timeout: 300}
+  stop_grace_secs: 10
+  port_range: 8090-8099
+
+models:
+  formats: [gguf]
+  serve: file
+  data_dir: "{library}/llama-server"
+
+memory:
+  group: gpu
+  exclusive: true
+  idle_stop_minutes: 20
+  start_estimate: {seconds: 20}
+
+capabilities:
+  context: per-load
+  activity: {path: /slots, busy: "$[*].is_processing"}

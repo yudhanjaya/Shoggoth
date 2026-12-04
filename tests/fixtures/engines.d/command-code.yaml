@@ -1,14 +1,15 @@
-# A definition is data: it names an engine and says how to recognise it. It can start, install or run nothing, and engines.py refuses any key outside its schema.
+# An engine Shoggoth knows by name: what it is, how the scan recognises it (detect) and how to talk to it (endpoint). With no run: section it runs nothing.
 id: command-code
 name: Command Code
 category: hosted
 summary: Hosted models from several makers through Command Code.
-url: https://api.commandcode.ai/provider/v1
-formats:
-  - {api: anthropic-messages, match: "^(anthropic/|claude)"}
-  - {api: openai-responses, match: "^(openai/)?gpt-"}
-  - {api: openai-completions}
-key: required
-key_url: https://commandcode.ai/studio/
 docs: https://commandcode.ai
-hint: "Paste your Command Code key. Claude models use the Anthropic format; GPT models use the Responses format."
+endpoint:
+  url: https://api.commandcode.ai/provider/v1
+  apis:
+    - {api: anthropic-messages, match: "^(anthropic/|claude)"}
+    - {api: openai-responses, match: "^(openai/)?gpt-"}
+    - {api: openai-completions}
+  key: required
+  key_url: https://commandcode.ai/studio/
+  hint: "Paste your Command Code key. Claude models use the Anthropic format; GPT models use the Responses format."

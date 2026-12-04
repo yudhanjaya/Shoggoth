@@ -55,23 +55,6 @@ def update(model, **fields):
 DEFAULT_HEADROOM_GB = {"llamacpp": 0.0}          # none unless the person asks for some: graphics memory to leave free for the desktop
 
 
-def headroom_gb(model):
-    """The graphics memory to leave free for the system on load: what the person set for the model (0 is "none"), else the engine's default."""
-    v = get(model).get("headroom_gb")
-    if v is None:
-        return DEFAULT_HEADROOM_GB["llamacpp"]
-    try:
-        return max(0.0, float(v))
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def headroom_info(model):
-    """For the page: {gb, default, explicit}."""
-    d = DEFAULT_HEADROOM_GB["llamacpp"]
-    return {"gb": headroom_gb(model), "default": d, "explicit": get(model).get("headroom_gb") is not None}
-
-
 def headroom_table():
     """Everything the page needs to show the setting: the engines' defaults, and what the person set for particular models."""
     return {"default": dict(DEFAULT_HEADROOM_GB), "set": {m: r["headroom_gb"] for m, r in _all().items() if isinstance(r, dict) and r.get("headroom_gb") is not None}}

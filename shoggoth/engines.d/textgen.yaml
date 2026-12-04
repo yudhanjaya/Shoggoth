@@ -1,13 +1,15 @@
-# A definition is data: it names an engine and says how to recognise it. It can start, install or run nothing, and engines.py refuses any key outside its schema.
+# An engine Shoggoth knows by name: what it is, how the scan recognises it (detect) and how to talk to it (endpoint). With no run: section it runs nothing.
 id: textgen
 name: text-generation-webui
 category: local
 summary: A web UI for running local models, with an API that other apps can use.
-match: [text-generation-webui, textgen]
-cwd: [text-generation-webui, textgen]
-formats:
-  - {api: openai-completions}
-loads: router
-key: optional
 docs: https://github.com/oobabooga/textgen
-hint: "Start it with --api, then use the API address its log shows."
+detect:
+  match: [text-generation-webui, textgen]
+  cwd: [text-generation-webui, textgen]
+endpoint:
+  apis:
+    - {api: openai-completions}
+  loads: router
+  key: optional
+  hint: "Start it with --api, then use the API address its log shows."

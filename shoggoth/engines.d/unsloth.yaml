@@ -1,12 +1,14 @@
-# A definition is data: it names an engine and says how to recognise it. It can start, install or run nothing, and engines.py refuses any key outside its schema.
+# An engine Shoggoth knows by name: what it is, how the scan recognises it (detect) and how to talk to it (endpoint). With no run: section it runs nothing.
 id: unsloth
 name: Unsloth
 category: local
 summary: Unsloth's local server.
-match: [unsloth]
-formats:
-  - {api: openai-completions}
-loads: fixed
-key: optional
 docs: https://github.com/unslothai/unsloth
-hint: "Use the address Unsloth prints when it starts."
+detect:
+  match: [unsloth]
+endpoint:
+  apis:
+    - {api: openai-completions}
+  loads: fixed
+  key: optional
+  hint: "Use the address Unsloth prints when it starts."

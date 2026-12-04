@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import time
 
 import store
 
@@ -42,7 +41,7 @@ def hf_cache_dir():
 
 
 def farm_dir():
-    """The folder of links 4.x made for Lemonade. Never written now; skipped when scanning so its links aren't counted twice."""
+    """The folder of links an older Shoggoth made. Never written now; skipped when scanning so its links aren't counted twice."""
     return os.path.join(store.data_dir(), "imported-models")
 
 
@@ -140,26 +139,6 @@ def source_from_path(path, label=None):
     if not s:
         raise ValueError("No GGUF model files were found in that folder (looked up to six levels deep).")
     return s
-
-
-def set_storage(settings, kind, path):
-    if kind == "hf":
-        settings["models"].update(storage="hf", custom_dir="")
-    elif kind == "custom":
-        raw = os.path.expanduser(path or "")
-        if not raw or not os.path.isabs(raw):
-            raise ValueError("Give the full path of a folder, starting with /")
-        p = os.path.normpath(raw)
-        os.makedirs(p, exist_ok=True)
-        probe = os.path.join(p, f".zest-write-test-{int(time.time())}")
-        try:
-            open(probe, "w").close()
-            os.remove(probe)
-        except OSError:
-            raise ValueError("Shoggoth can't write to that folder.")
-        settings["models"].update(storage="custom", custom_dir=p)
-    else:
-        raise ValueError("Unknown storage choice.")
 
 
 def list_dir(path):

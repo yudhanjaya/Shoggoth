@@ -72,12 +72,12 @@ def tuning_for(model):
     now, then = llamacpp_env(), r.get("env") or {}
     changed = [k for k in ("backend", "llama") if then.get(k) and now.get(k) and then[k] != now[k]]
     state = "stale" if changed else "default_best" if r["outcome"] == "default_confirmed" else "tuned"
-    lemonade = llamatune.written_by_lemonade(r)
+    old = llamatune.is_old_record(r)
     reasons = ["%s changed (%s to %s)" % (k, then[k], now[k]) for k in changed]
-    if lemonade:
-        reasons.insert(0, llamatune.LEMONADE_UNDO)          # first, because the page shows only the first reason
+    if old:
+        reasons.insert(0, llamatune.OLD_UNDO)          # first, because the page shows only the first reason
     return _record("llamacpp", model, state, gain_pct=r.get("gain_pct"), decode_tok_s=r.get("decode_tok_s"), baseline_tok_s=r.get("baseline_tok_s"), when=r.get("when"),
-                   can_undo=bool(r.get("applied")) and not lemonade, details={"reasons": reasons, "outcome": r["outcome"], "change": r.get("change"), "noise": r.get("noise"), "lemonade": lemonade})
+                   can_undo=bool(r.get("applied")) and not old, details={"reasons": reasons, "outcome": r["outcome"], "change": r.get("change"), "noise": r.get("noise"), "old": old})
 
 
 def _models():

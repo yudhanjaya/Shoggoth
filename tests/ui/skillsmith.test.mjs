@@ -9,7 +9,7 @@ process.env.SHOGGOTH_OWN_SKILLS = own;
 process.env.SHOGGOTH_TASK_ID = "chat-42";
 process.env.SHOGGOTH_MODEL = "tiny-model";
 process.env.SHOGGOTH_APPROVAL = "auto";                       // the tool must ask even in auto mode
-const { default: ext, validate, skillText } = await import("../../shoggoth/pi/zest-skillsmith.js");
+const { default: ext, validate, skillText } = await import("../../shoggoth/pi/shoggoth-skillsmith.js");
 
 // ---- validation
 const ok = { name: "release-notes", description: "Use when writing release notes.", body: "1. Do it." };
@@ -121,7 +121,7 @@ assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "source.json"), "utf8")).
 
 // without the folder variable the tool is not offered
 delete process.env.SHOGGOTH_OWN_SKILLS;
-const again = await import("../../shoggoth/pi/zest-skillsmith.js?off");
+const again = await import("../../shoggoth/pi/shoggoth-skillsmith.js?off");
 let n = 0;
 again.default({ registerTool: () => { n++; } });
 assert.equal(n, 0);

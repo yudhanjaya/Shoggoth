@@ -37,7 +37,7 @@ import threading
 import time
 import urllib.parse
 
-import provbase
+import enginebase
 import store
 
 BEACON_PORT = 13309
@@ -112,7 +112,7 @@ def cert_paths():
 
 def _fp_of(cert_path):
     with open(cert_path) as f:
-        return provbase.cert_fp(ssl.PEM_cert_to_DER_cert(f.read()))
+        return enginebase.cert_fp(ssl.PEM_cert_to_DER_cert(f.read()))
 
 
 def own_fp():
@@ -354,7 +354,7 @@ class Listener:
         if time.time() - last < 30:
             return
         url = "https://%s:%d" % (d["ip"], d["port"])
-        mine = [s for s in (store.load().get("servers") or []) if isinstance(s, dict) and s.get("preset") == "shoggoth" and s.get("fp") == d["fp"]]
+        mine = [s for s in (store.load().get("connections") or []) if isinstance(s, dict) and s.get("engine") == "shoggoth" and s.get("fp") == d["fp"]]
         if not mine or all(s.get("url") == url for s in mine):
             return
         self._checked[d["fp"]] = time.time()
@@ -364,8 +364,8 @@ class Listener:
                 return
 
             def put(s):
-                for h in s.get("servers") or []:
-                    if isinstance(h, dict) and h.get("preset") == "shoggoth" and h.get("fp") == d["fp"]:
+                for h in s.get("connections") or []:
+                    if isinstance(h, dict) and h.get("engine") == "shoggoth" and h.get("fp") == d["fp"]:
                         h["url"] = url
             store.update(put)
         threading.Thread(target=check, daemon=True).start()
@@ -374,7 +374,7 @@ class Listener:
 def handshake_ok(host, port, fp, timeout=3):
     """True when host:port completes TLS with the certificate `fp`. Sends nothing beyond the handshake."""
     try:
-        c = provbase.PinnedHTTPSConnection(host, port, pin=fp, timeout=timeout)
+        c = enginebase.PinnedHTTPSConnection(host, port, pin=fp, timeout=timeout)
         c.connect()
         c.close()
         return True
@@ -556,14 +556,14 @@ def _peer_post(host, port, fp, path, obj, timeout=10):
     """POST JSON to another Shoggoth over TLS pinned to `fp`. Returns (status, json); raises LanError when it can't be reached or
     shows a different certificate (in which case nothing was sent)."""
     try:
-        c = provbase.PinnedHTTPSConnection(host, port, pin=fp, timeout=timeout)
+        c = enginebase.PinnedHTTPSConnection(host, port, pin=fp, timeout=timeout)
         try:
             c.request("POST", path, body=json.dumps(obj).encode(), headers={"Content-Type": "application/json"})
             r = c.getresponse()
             raw = r.read(65536)
         finally:
             c.close()
-    except provbase.PinMismatch:
+    except enginebase.PinMismatch:
         raise LanError("That address answered with a different certificate from the one its beacon announced, so Shoggoth sent nothing.")
     except (OSError, ssl.SSLError, http.client.HTTPException) as e:
         raise LanError("Couldn't reach that Shoggoth (%s)." % e)
@@ -618,23 +618,23 @@ def pair_finish(sid, code):
 def save_server(peer, key):
     """Save a paired Shoggoth with the other connected servers (settings.json, mode 600): https URL, its key, its pinned fingerprint.
     Pairing again with the same Shoggoth updates the saved one instead of adding a second."""
-    import servers
-    pre = next((p for p in servers.presets() if p["id"] == "shoggoth"), None)
+    import connections
+    pre = next((p for p in connections.known() if p["id"] == "shoggoth"), None)
     if not pre:
         raise ValueError("The `shoggoth` engine definition is missing or switched off.")
-    url = servers.normalise("https://%s:%d" % (peer["ip"], peer["port"]))
+    url = connections.normalise("https://%s:%d" % (peer["ip"], peer["port"]))
     out = []
 
     def put(s):
-        have = s.setdefault("servers", [])
+        have = s.setdefault("connections", [])
         for h in have:
-            if isinstance(h, dict) and h.get("preset") == "shoggoth" and h.get("fp") == peer["fp"]:
+            if isinstance(h, dict) and h.get("engine") == "shoggoth" and h.get("fp") == peer["fp"]:
                 h.update(url=url, key=key)
                 out.append(h)
                 return
-        s["servers"] = [h for h in have if not (isinstance(h, dict) and h.get("url")
-                                                and servers._canon(servers.normalise(h["url"])) == servers._canon(url))]
-        e = servers._append(s, pre, url, key, peer["name"])
+        s["connections"] = [h for h in have if not (isinstance(h, dict) and h.get("url")
+                                                and connections._canon(connections.normalise(h["url"])) == connections._canon(url))]
+        e = connections._append(s, pre, url, key, peer["name"])
         e["fp"] = peer["fp"]
         out.append(e)
     store.update(put)
@@ -665,9 +665,9 @@ def set_sharing(on, name=None):
 
 
 def found():
-    import servers
+    import connections
     LISTENER.start()
-    paired = {s.get("fp"): s["id"] for s in servers.all() if s.get("preset") == "shoggoth" and s.get("fp")}
+    paired = {s.get("fp"): s["id"] for s in connections.all() if s.get("engine") == "shoggoth" and s.get("fp")}
     return [{"fp": p["fp"], "fp_short": short_fp(p["fp"]), "name": p["name"], "profile": p["profile"], "version": p["version"],
              "ip": p["ip"], "port": p["port"], "models": p["models"], "seen_ago": int(time.time() - p["seen"]),
              "connected": paired.get(p["fp"])} for p in LISTENER.found()]

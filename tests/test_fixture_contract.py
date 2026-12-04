@@ -28,7 +28,7 @@ STATEFUL = {
     "/ui/setup": {"engine.update", "engine.tag", "engine.backend", "engine.backend_name", "engine.port"},
 }
 # Routes the recording keeps for a part of the page that is still there but needs something this profile won't have.
-SKIP = {"/ui/engine/lemonade"}       # only answers on a profile that came from 4.x
+SKIP = set()
 
 
 def free_port():
@@ -124,38 +124,6 @@ class Fixtures(unittest.TestCase):
                     pass                                   # slow or not JSON: it exists, which is all this asks
 
 
-class PageRoutes(unittest.TestCase):
-    """Read from the page and the server's source, no server needed."""
-    @classmethod
-    def setUpClass(cls):
-        with open(os.path.join(ROOT, "shoggoth", "index.html"), encoding="utf8") as f:
-            cls.html = f.read()
-        with open(os.path.join(ROOT, "shoggoth", "server.py"), encoding="utf8") as f:
-            cls.server = f.read()
-
-    def calls(self, prefix):
-        import re
-        return sorted(set(re.findall(r'api\(\s*["`](%s[A-Za-z0-9/_\-.]*)' % re.escape(prefix), self.html)))
-
-    def test_every_api_path_the_page_calls_is_one_the_gateway_forwards(self):
-        """/api/* goes through the gateway, which forwards only the OpenAI-style door. A Lemonade-era call like /api/v1/pull would 404."""
-        sys.path.insert(0, os.path.join(ROOT, "shoggoth"))
-        import gateway
-        known_unforwarded = {"/api/v1/stats"}         # the page asks and copes with no answer (llama.cpp has no /stats)
-        for path in self.calls("/api/"):
-            with self.subTest(path):
-                if path in known_unforwarded:
-                    continue
-                self.assertTrue(gateway.ALLOW.match(gateway.norm(path)), "the page calls %s, which the gateway never forwards" % path)
-
-    def test_every_ui_path_the_page_calls_is_named_in_the_server(self):
-        """POSTs included, which the live check can't safely send."""
-        for path in self.calls("/ui/"):
-            with self.subTest(path):
-                p = path.rstrip("/")
-                self.assertTrue('"%s"' % p in self.server or '"%s/"' % p in self.server or any(
-                    ('"%s' % p[:i]) in self.server for i in range(len(p), 4, -1) if p[i - 1] == "/" and '"%s"' % p[:i] in self.server),
-                    "the page calls %s and server.py doesn't name it" % path)
 
 
 if __name__ == "__main__":

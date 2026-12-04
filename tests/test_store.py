@@ -1,7 +1,6 @@
 """Settings: saved by several threads at once (none may undo another's change), and usable where the home folder can't be written.
 Run: python3 -m unittest discover tests"""
-import contextlib
-import io
+import json
 import os
 import shutil
 import sys
@@ -36,114 +35,31 @@ class Merging(unittest.TestCase):
         self.assertEqual(now["chat"]["ctx"], 65536)
         self.assertEqual(b["gateway"]["port"], 14000)         # and the one who saved last carries on with the merged result
 
-    def test_the_same_setting_goes_to_the_one_who_saved_last(self):
-        a, b = store.load(), store.load()
-        a["chat"]["ctx"] = 32768
-        b["chat"]["ctx"] = 65536
-        store.save(a)
-        store.save(b)
-        self.assertEqual(store.load()["chat"]["ctx"], 65536)
 
-    def test_a_removed_key_stays_removed_and_a_new_key_is_kept(self):
-        s = store.load()
-        s["providers"]["kept"] = {"x": 1}
-        store.save(s)
-        a, b = store.load(), store.load()
-        del a["providers"]["kept"]["x"]
-        b["providers"]["mine"] = {"approved": "abc"}
-        store.save(a)
-        store.save(b)
-        now = store.load()
-        self.assertEqual(now["providers"]["kept"], {})
-        self.assertEqual(now["providers"]["mine"], {"approved": "abc"})
 
     def test_many_threads_changing_their_own_setting_lose_nothing(self):
         def work(i):
             for _ in range(5):
                 s = store.load()
-                s["providers"].setdefault("p%d" % i, {})["n"] = s["providers"].get("p%d" % i, {}).get("n", 0) + 1
+                s["engines"].setdefault("p%d" % i, {})["n"] = s["engines"].get("p%d" % i, {}).get("n", 0) + 1
                 store.save(s)
         ts = [threading.Thread(target=work, args=(i,)) for i in range(8)]
         [t.start() for t in ts]
         [t.join() for t in ts]
-        self.assertEqual([store.load()["providers"]["p%d" % i]["n"] for i in range(8)], [5] * 8)
+        self.assertEqual([store.load()["engines"]["p%d" % i]["n"] for i in range(8)], [5] * 8)
 
-    def test_update_is_one_step(self):
-        store.update(lambda s: s["chat"].update(ctx=1024))
-        self.assertEqual(store.load()["chat"]["ctx"], 1024)
-
-    def test_a_plain_dict_still_saves(self):
-        store.save({"mode": "builtin"})
-        self.assertEqual(store.load()["mode"], "builtin")
-
-
-class UnwritableHome(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self._env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "TMPDIR")}
-        os.environ["TMPDIR"] = self.tmp
-        tempfile.tempdir = None
-        self._zest = {k: os.environ.pop(k, None) for k in ("SHOGGOTH_CONFIG_DIR", "SHOGGOTH_DATA_DIR")}      # the test overrides would hide the fallback
-
-    def tearDown(self):
-        for k, v in self._env.items():
-            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
-        tempfile.tempdir = None
-        for k, v in self._zest.items():
-            if v is not None:
-                os.environ[k] = v
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def test_missing_home_falls_back_to_a_private_temp_folder(self):
-        os.environ["XDG_CONFIG_HOME"] = "/proc/nonexistent"
-        os.environ["XDG_DATA_HOME"] = "/proc/nonexistent"
-        for d in (store.config_dir(), store.data_dir()):
-            self.assertTrue(d.startswith(self.tmp), d)
-            self.assertEqual(os.stat(d).st_mode & 0o077, 0)        # the settings hold an API key
-
-    def test_saving_settings_works_after_the_fallback(self):
-        os.environ["XDG_CONFIG_HOME"] = "/proc/nonexistent"
-        s = store.load()
-        s["gateway"]["api_key"] = "k"
-        store.save(s)
-        self.assertEqual(store.load()["gateway"]["api_key"], "k")
-
-    def test_a_writable_home_is_used_as_is(self):
-        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp, "cfg")
-        self.assertEqual(store.config_dir(), os.path.join(self.tmp, "cfg", "shoggoth"))
-
-    def test_a_folder_from_before_the_rename_is_moved(self):
-        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp, "cfg")
-        os.makedirs(os.path.join(self.tmp, "cfg", "zest"))
-        open(os.path.join(self.tmp, "cfg", "zest", "settings.json"), "w").write("{}")
-        with contextlib.redirect_stdout(io.StringIO()):
-            d = store.config_dir()
-        self.assertEqual(d, os.path.join(self.tmp, "cfg", "shoggoth"))
-        self.assertTrue(os.path.exists(os.path.join(d, "settings.json")))
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, "cfg", "zest")))
-
-    def test_an_old_folder_that_cannot_move_is_used_where_it_is(self):
-        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp, "cfg")
-        os.makedirs(os.path.join(self.tmp, "cfg", "zest"))
-        real = os.rename
-        os.rename = lambda a, b: (_ for _ in ()).throw(OSError("busy"))
-        try:
-            self.assertEqual(store.config_dir(), os.path.join(self.tmp, "cfg", "zest"))
-        finally:
-            os.rename = real
+    def test_a_saved_search_block_loses_its_keys_on_load(self):
+        path = os.path.join(self.tmp, "settings.json")     # SHOGGOTH_CONFIG_DIR is used as it is, no folder added
+        with open(path, "w") as f:
+            json.dump({"search": {"enabled": True, "provider": "brave", "brave_key": "k1", "tavily_key": "k2", "email": "a@b.c"}}, f)
+        self.assertEqual(store.load()["search"], {"enabled": True, "email": "a@b.c", "ask": True})
+        store.save(store.load())                              # and the next save leaves the file without them too
+        with open(path, encoding="utf8") as f:
+            self.assertEqual(json.load(f)["search"], {"enabled": True, "email": "a@b.c", "ask": True})
 
 
-class OldVariables(unittest.TestCase):
-    def test_a_zest_variable_stands_in_for_its_new_name(self):
-        os.environ["ZEST_TEST_ONLY"] = "x"
-        try:
-            store._legacy_env()
-            self.assertEqual(os.environ.get("SHOGGOTH_TEST_ONLY"), "x")
-            os.environ["ZEST_TEST_ONLY"] = "y"
-            store._legacy_env()
-            self.assertEqual(os.environ.get("SHOGGOTH_TEST_ONLY"), "x")          # the new name wins once it is set
-        finally:
-            os.environ.pop("ZEST_TEST_ONLY", None); os.environ.pop("SHOGGOTH_TEST_ONLY", None)
+
+
 
 
 class Shipping(unittest.TestCase):

@@ -1,28 +1,28 @@
 """The router: turns a model name into a running engine, making room first.
 
-Chats, Pi and other apps all ask for a model by name. The router works out which provider serves it (resolve), frees whatever
+Chats, Pi and other apps all ask for a model by name. The router works out which engine serves it (resolve), frees whatever
 would fight it for memory (the arbiter in make_room), starts what is needed and returns the address to use (activate), and stops
-what Shoggoth started once it has been idle (idle_tick). Nothing here names an engine: providers answer through provbase.Base.
+what Shoggoth started once it has been idle (idle_tick). Nothing here names an engine: engines answer through enginebase.Base.
 Standard library only.
 """
 import threading
 import time
 
-import provbase
+import enginebase
 import recs
 import registry
 
 _lock = threading.RLock()          # one activation at a time (held for as long as an engine takes to start)
 _slock = threading.Lock()          # guards STATE only, so the page can always read the progress of a start in progress
-STATE = {"ref": None, "provider": None, "step": "", "since": 0}      # what is being started right now, for the page's progress card
-busy_checks = []          # callables(provider id) -> bool; True when something of Shoggoth's (a chat answering) is using that provider
+STATE = {"ref": None, "engine": None, "step": "", "since": 0}      # what is being started right now, for the page's progress card
+busy_checks = []          # callables(engine id) -> bool; True when something of Shoggoth's (a chat answering) is using that engine
 holds = []                # callables() -> "" or why no model may be started or used right now (a tune has the graphics cards)
 on_change = []            # callables run after an activation or a stop, so cached model lists are re-read
 _idx = {"t": 0, "v": None}
 _idle = {}
 
 
-def providers():
+def engines():
     return registry.default().all()
 
 
@@ -30,9 +30,9 @@ def get(pid):
     return registry.default().get(pid)
 
 
-def default_provider():
-    """The provider a name nobody recognises goes to: the fast one (the first that isn't for large models)."""
-    ps = providers()
+def default_engine():
+    """The engine a name nobody recognises goes to: the fast one (the first that isn't for large models)."""
+    ps = engines()
     return next((p for p in ps if "large" not in p.tier_hint()), ps[0] if ps else None)
 
 
@@ -51,7 +51,7 @@ def chat_models():
 
     The first engine's models come first, then the others', as before."""
     out = []
-    for p in providers():
+    for p in engines():
         try:
             ms = p.chat_models()
         except NotImplementedError:
@@ -72,46 +72,37 @@ def _index():
     if _idx["v"] is None or time.time() - _idx["t"] > 15:
         ms = chat_models()
         v = {m["id"]: (m["engine"], m["pi_model"]) for m in ms}
-        for m in ms:                                      # a provider's own name also works for an app that uses it (not for the default's)
-            if m["engine"] != getattr(default_provider(), "id", None):
+        for m in ms:                                      # an engine's own name also works for an app that uses it (not for the default's)
+            if m["engine"] != getattr(default_engine(), "id", None):
                 v.setdefault(m["pi_model"], (m["engine"], m["pi_model"]))
         _idx.update(t=time.time(), v=v)
     return _idx["v"]
 
 
 def canon(ref):
-    """A name as Shoggoth lists it now: a 4.x name (user.X, a Lemonade catalog name) maps through model-aliases.json (migrate5),
-    so an old chat keeps its model. Names Shoggoth already lists, or that have no alias, come back unchanged."""
-    ref = str(ref or "")
-    if not ref or ref in _index():
-        return ref
-    try:
-        import migrate5
-        import store
-        return migrate5.resolve(ref, store.data_dir())
-    except Exception:
-        return ref
+    """A model name as a string (None becomes empty)."""
+    return str(ref or "")
 
 
 def resolve(ref):
-    """(provider, the provider's own name for the model) for a name a chat or an app used.
+    """(engine, the engine's own name for the model) for a name a chat or an app used.
 
-    Known names go where they were found; `<provider>/<name>` goes to that provider; anything else (an embedding or speech model, a name
-    Shoggoth hasn't listed) goes to the default provider unchanged."""
+    Known names go where they were found; `<engine>/<name>` goes to that engine; anything else (an embedding or speech model, a name
+    Shoggoth hasn't listed) goes to the default engine unchanged."""
     ref = canon(ref)
     hit = _index().get(ref)
     if hit and get(hit[0]):
         return get(hit[0]), hit[1]
-    for p in providers():
-        if p is not default_provider() and ref.startswith(p.id + "/"):
+    for p in engines():
+        if p is not default_engine() and ref.startswith(p.id + "/"):
             return p, ref[len(p.id) + 1:]
-    return default_provider(), ref
+    return default_engine(), ref
 
 
 def known(ref):
     """Is this a model Shoggoth lists (from the cached index)? Names it doesn't list, like embedding or speech models, pass through untouched."""
     ref = canon(ref)
-    return ref in _index() or any(p is not default_provider() and ref.startswith(p.id + "/") for p in providers())
+    return ref in _index() or any(p is not default_engine() and ref.startswith(p.id + "/") for p in engines())
 
 
 def info(ref):
@@ -132,7 +123,7 @@ def max_ctx(ref):
 
 
 def fixed_ctx(ref):
-    """True when the provider decides the context window when it starts it (so a chat can't ask for another)."""
+    """True when the engine decides the context window when it starts it (so a chat can't ask for another)."""
     p, _ = resolve(ref)
     return bool(p) and (p.spec.get("capabilities") or {}).get("context") == "fixed"
 
@@ -149,7 +140,7 @@ def _in_use(p):
 
 def anything_busy():
     """Is any engine answering anything right now (a chat, another app, or the engine says so)?"""
-    for p in providers():
+    for p in engines():
         try:
             if _in_use(p):
                 return True
@@ -159,23 +150,23 @@ def anything_busy():
 
 
 def held():
-    """Raises provbase.ProviderError when something has the engines to itself for now (see `holds`)."""
+    """Raises enginebase.EngineError when something has the engines to itself for now (see `holds`)."""
     for h in holds:
         why = h()
         if why:
-            raise provbase.ProviderError(why)
+            raise enginebase.EngineError(why)
 
 
 def make_room(p, progress):
     """Free the memory `p` needs: stop whatever shares its memory group and can't sit beside it.
 
-    Providers in the same group conflict when either is exclusive. What Shoggoth started, or loaded, is stopped (unless it is answering,
+    Engines in the same group conflict when either is exclusive. What Shoggoth started, or loaded, is stopped (unless it is answering,
     which is reported). What the person started themselves is never stopped: if `p` needs the memory to itself that is an error with
     the plain reason; otherwise it is a warning and the load goes ahead."""
     mem = p.memory()
     if not mem["group"]:
         return
-    for q in providers():
+    for q in engines():
         mq = q.memory()
         if q is p or mq["group"] != mem["group"] or not (mem["exclusive"] or mq["exclusive"]):
             continue
@@ -186,26 +177,26 @@ def make_room(p, progress):
         if not running:
             continue
         if _in_use(q):
-            raise provbase.ProviderError("%s is answering right now. Wait for it to finish, or stop it, then try again." % q.name)
+            raise enginebase.EngineError("%s is answering right now. Wait for it to finish, or stop it, then try again." % q.name)
         progress("Freeing memory: stopping %s…" % q.name)
         ok, msg = q.make_way()
         if not ok:
             if mem["exclusive"]:
-                raise provbase.ProviderError("%s is running something you started. %s needs the memory to itself. %s" % (q.name, p.name, msg))
+                raise enginebase.EngineError("%s is running something you started. %s needs the memory to itself. %s" % (q.name, p.name, msg))
             progress("%s is still running something you started; memory may be tight." % q.name)
         else:
             time.sleep(1)                                                  # let the memory come back before the next step measures it
 
 
 def activate(ref, progress=None, opts=None):
-    """Make sure the model is running and return where to talk to it: {base_url, key, model, ctx, provider}.
+    """Make sure the model is running and return where to talk to it: {base_url, key, model, ctx, engine}.
 
-    Raises provbase.ProviderError with a message a person can act on. Only one activation runs at a time."""
+    Raises enginebase.EngineError with a message a person can act on. Only one activation runs at a time."""
     progress = progress or (lambda t: None)
     held()
     p, mid = resolve(ref)
     if p is None:
-        raise provbase.ProviderError("No engine is set up to run models.")
+        raise enginebase.EngineError("No engine is set up to run models.")
 
     def step(text):
         with _slock:
@@ -218,7 +209,7 @@ def activate(ref, progress=None, opts=None):
         _lock.acquire()
     try:
         with _slock:
-            STATE.update(ref=str(ref), provider=p.id, step="Getting ready…", since=time.time())
+            STATE.update(ref=str(ref), engine=p.id, step="Getting ready…", since=time.time())
         try:
             opts = opts or {}
             live, cur = p.loaded(mid)
@@ -228,11 +219,11 @@ def activate(ref, progress=None, opts=None):
             ep = p.ensure(mid, step, opts)
         finally:
             with _slock:
-                STATE.update(ref=None, provider=None, step="", since=0)
+                STATE.update(ref=None, engine=None, step="", since=0)
     finally:
         _lock.release()
     invalidate()
-    return dict(ep or {}, provider=p.id, model=(ep or {}).get("model") or mid)       # the name the engine serves it under
+    return dict(ep or {}, engine=p.id, model=(ep or {}).get("model") or mid)       # the name the engine serves it under
 
 
 def route(ref, progress=None, opts=None):
@@ -244,7 +235,7 @@ def route(ref, progress=None, opts=None):
         live, _ = p.loaded(mid)
         ep = p.endpoint(mid) if live else None
         if ep:
-            return dict(ep, provider=p.id, model=ep.get("model") or mid)
+            return dict(ep, engine=p.id, model=ep.get("model") or mid)
     return activate(ref, progress, opts)
 
 
@@ -257,7 +248,7 @@ def friendly_name(ref):
 def stop_started():
     """Stop everything Shoggoth itself started, when Shoggoth quits. Nothing that was started by anyone else is touched. Returns the engines stopped."""
     done = []
-    for p in providers():
+    for p in engines():
         try:
             if p.owned_instance() is not None:
                 p.stop()
@@ -269,13 +260,13 @@ def stop_started():
 
 
 def deactivate(ref=None):
-    """Free a model's memory (or, with no name, everything of the default provider's). Returns (ok, message)."""
+    """Free a model's memory (or, with no name, everything of the default engine's). Returns (ok, message)."""
     if ref:
         p, mid = resolve(ref)
         if _in_use(p):
             return False, "It is answering right now. Wait for it to finish, or stop it, then try again."
     else:
-        p, mid = default_provider(), None
+        p, mid = default_engine(), None
     ok, msg = p.stop(mid)
     invalidate()
     return ok, msg
@@ -283,11 +274,11 @@ def deactivate(ref=None):
 
 # ---------------------------------------------------------------- stopping what Shoggoth started once it has been idle
 def idle_tick(now=None):
-    """One look at every provider: restart its idle clock if it is working, stop what Shoggoth started once it has been idle for the chosen
-    time. Only what Shoggoth itself started is ever stopped this way. Returns {provider id: "stopped" | "busy" | "idle"}."""
+    """One look at every engine: restart its idle clock if it is working, stop what Shoggoth started once it has been idle for the chosen
+    time. Only what Shoggoth itself started is ever stopped this way. Returns {engine id: "stopped" | "busy" | "idle"}."""
     now = now or time.time()
     out = {}
-    for p in providers():
+    for p in engines():
         try:
             minutes, inst = p.idle_minutes(), p.owned_instance()
         except NotImplementedError:

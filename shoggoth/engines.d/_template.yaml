@@ -1,0 +1,57 @@
+# The whole engine is this one file. `Shoggoth.AppImage engines new <your-engine>` copies it to ~/.local/share/shoggoth/engines.d/<your-engine>.yaml.
+# Edit it, check it with `Shoggoth.AppImage engines check <file>`, then open Advanced > Engines in Shoggoth and press Reload.
+# Shoggoth asks the person once before it runs anything you wrote here. (Files whose name starts with _ are never loaded, so this
+# template isn't.) Code for what YAML can't say goes in <your-engine>.py beside it; other files it needs go in a folder <your-engine>/.
+#
+# Every section is optional. Leave out run: (and the sections after it) and the file only names the engine: the scan recognises it and
+# Connect a server offers it, and it can carry no command at all.
+#
+# Commands are lists of words, never one shell string: no pipes, no &&, no $VARS. Variables you may use in commands and addresses:
+#   {bin} the program found below    {host} {port} where Shoggoth asks it to listen    {context} the context window Shoggoth wants (tokens)
+#   {model} the model's name         {model_file} its file (needs models.serve: file)    {library} the Models folder    {data} Shoggoth's data folder
+id: my-engine                    # lowercase letters, digits, - or _
+name: My engine                  # shown under Advanced > Engines
+summary: One line about what it is good for.
+category: local                  # local | specialized (built for very large models) | hosted (a service online)
+tier: small-medium               # small-medium (the usual) or large (needs lots of RAM, starts slowly)
+# docs: https://example.com/my-engine
+
+detect:                          # how Shoggoth recognises it running
+  ports: 9000-9009               # where a running copy usually listens (one you started is used, and never stopped)
+  match: [my-engine-server]      # process names the scan looks for
+  # identify:                    # a reply only this engine gives, checked in order
+  #   - {path: /v1/models, json: "$.data[*].owned_by", equals: my-engine}
+  binaries: [my-engine-server]   # looked for on PATH; ~ and $VARS work (only for an engine Shoggoth runs)
+  health: {path: /health}        # relative to the server root; Shoggoth only sees engines that answer it with 200
+
+endpoint:                        # how to talk to it
+  url: http://127.0.0.1:9000     # its usual address, offered in Connect a server
+  apis:
+    - {api: openai-completions}  # or openai-responses, anthropic-messages, google-generative-ai; add match: <pattern> to pick per model
+  key: none                      # none | optional | required
+  base_url: "http://127.0.0.1:{port}/v1"      # where Shoggoth reaches the copy it started (only for an engine Shoggoth runs)
+  models: {path: /v1/models, id: "$.data[*].id"}
+
+run:
+  mode: managed                  # managed: Shoggoth starts it | service: already running | external: an address on another computer
+  start: ["{bin}", --model, "{model_file}", --port, "{port}", --ctx-size, "{context}"]
+  ready: {path: /health, timeout: 120}
+  stop_grace_secs: 20
+  port_range: 9000-9009
+
+models:
+  formats: [gguf]                # what it can run: gguf, safetensors
+  # architectures: [llama, qwen3]          # only these (leave out for any)
+  # prefer_architectures: [mynewarch]     # take these even when another engine could run them too
+  serve: file                    # Shoggoth hands it each library model as {model_file}; its name is the file's name
+  data_dir: "{library}/my-engine"           # a subfolder of the Models folder, for models this engine keeps itself
+
+memory:
+  group: gpu                     # engines in the same group don't run together if exclusive
+  exclusive: true
+  idle_stop_minutes: 20          # frees the memory after this long without work (needs capabilities.activity below)
+  start_estimate: {seconds: 30}
+
+capabilities:
+  context: per-load
+  # activity: {path: /slots, busy: "$[*].is_processing"}    # how Shoggoth can tell it is working, so idle_stop_minutes can apply

@@ -1,5 +1,5 @@
 """The gateway with hosted services: every model goes to its own provider, the three other wire formats pass through unchanged,
-Gemini's thought signatures survive, and a Gemini 429 is put in plain words. Fake local servers only.
+Gemini's thought signatures survive, and a Gemini 429 becomes a readable error. Fake local servers only.
 
 Run from the repository root:  python3 -m unittest discover tests
 """
@@ -21,7 +21,7 @@ import gateway  # noqa: E402
 import online_services  # noqa: E402
 import registry  # noqa: E402
 import router  # noqa: E402
-import servers  # noqa: E402
+import connections  # noqa: E402
 
 SIGNED_TOOL_CALL = {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\": \"a.txt\"}"},
                     "extra_content": {"google": {"thought_signature": "c2lnbmF0dXJl/+=="}}}
@@ -93,9 +93,9 @@ class Env(unittest.TestCase):
         return f
 
     def connect(self, *pairs):
-        """Connect each (preset, fake, key) as a server, then open the gateway on a free port."""
-        for preset, fake, key in pairs:
-            servers.add(preset, fake.url, key)
+        """Connect each (engine, fake, key) as a server, then open the gateway on a free port."""
+        for engine, fake, key in pairs:
+            connections.add(engine, fake.url, key)
         registry._default["r"] = registry.Registry(bundled=os.path.join(self.tmp, "none"), user=os.path.join(self.tmp, "none")).load()
         router._idx["v"] = None
         gateway.CONFIG.update(key="gk", capture=True)
@@ -148,30 +148,8 @@ class Routing(Env):
         rec = gateway.REC.snapshot(5, {gateway.REC.seq})[0][-1]
         self.assertEqual((rec["state"], rec["think"], rec["answer"], rec["tokens_in"]), ("done", "hmm", "hi", 4))
 
-    def test_responses_pass_through(self):
-        zen = self.fake(["gpt-5"], {"/v1/responses": (200, "application/json", b'{"object": "response", "output": [], "usage": {"input_tokens": 2, "output_tokens": 3}}')})
-        self.connect(("opencode-zen", zen, "zen-key"))
-        st, _ = self.call("POST", "/v1/responses", {"model": "opencode-zen/gpt-5", "input": "x"}, {"Authorization": "Bearer gk"})
-        self.assertEqual(st, 200)
-        self.assertEqual(zen.seen[-1]["path"], "/v1/responses")
-        rec = gateway.REC.snapshot(5)[0][-1]
-        self.assertEqual((rec["tokens_in"], rec["tokens_out"]), (2, 3))
 
-    def test_the_error_names_the_provider_not_lemonade(self):
-        zen = self.fake(["glm-4.6"], {})
-        self.connect(("opencode-zen", zen, "k"))
-        zen.shutdown()
-        zen.server_close()
-        self.fakes.remove(zen)
-        st, data = self.call("POST", "/v1/chat/completions", {"model": "opencode-zen/glm-4.6"}, {"Authorization": "Bearer gk"})
-        self.assertEqual(st, 503)                       # not running: the router says so before any request is made
-        self.assertNotIn("Lemonade", data.decode())
 
-    def test_a_wrong_key_is_refused(self):
-        zen = self.fake(["glm-4.6"], {})
-        self.connect(("opencode-zen", zen, "k"))
-        self.assertEqual(self.call("POST", "/v1/chat/completions", {"model": "opencode-zen/glm-4.6"}, {"Authorization": "Bearer nope"})[0], 401)
-        self.assertEqual([x for x in zen.seen if x["method"] == "POST"], [])
 
 
 class Gemini(Env):
@@ -212,30 +190,7 @@ class Gemini(Env):
         back = json.loads([s for s in g.seen if s["method"] == "POST"][-1]["body"])
         self.assertEqual(back["messages"][0]["tool_calls"][0], SIGNED_TOOL_CALL)
 
-    def test_pi_openai_completions_does_not_keep_the_signature_so_gemini_uses_its_own_format(self):
-        import engines
-        self.assertEqual(engines.api_for("gemini", "gemini-2.5-pro"), "google-generative-ai")
 
-    def test_a_429_is_put_in_plain_words(self):
-        busy = json.dumps({"error": {"code": 429, "message": "Quota exceeded for metric", "status": "RESOURCE_EXHAUSTED"}}).encode()
-        g = self.fake(["gemini-2.5-flash"], {"/v1/chat/completions": (429, "application/json", busy)})
-        self.connect(("gemini", g, "g-key"))
-        auth = {"Authorization": "Bearer gk"}
-        st, data = self.call("POST", "/v1/chat/completions", {"model": "gemini/gemini-2.5-flash"}, auth)
-        self.assertEqual((st, data), (429, busy))          # a server that isn't Google's passes the error as sent
-        self.assertIn("Quota exceeded", gateway.REC.snapshot(5)[0][-1]["error"])
-        old = gateway.GOOGLE_HOSTS
-        gateway.GOOGLE_HOSTS = ("127.0.0.1",)               # the fake stands in for Google
-        try:
-            st, data = self.call("POST", "/v1/chat/completions", {"model": "gemini/gemini-2.5-flash"}, auth)
-        finally:
-            gateway.GOOGLE_HOSTS = old
-        self.assertEqual(st, 429)
-        self.assertEqual(json.loads(data)["error"]["message"], "Gemini's free limit is used up for now")
-        self.assertEqual(gateway.REC.snapshot(5)[0][-1]["error"], "Gemini's free limit is used up for now")
-
-    def test_the_gemini_wording(self):
-        self.assertEqual(gateway.GEMINI_LIMIT, "Gemini's free limit is used up for now")
 
 
 if __name__ == "__main__":

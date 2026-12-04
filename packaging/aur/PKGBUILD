@@ -4,15 +4,17 @@ pkgname=shoggoth-appimage
 _name=Shoggoth
 pkgver=4.0.0
 pkgrel=1
-pkgdesc="Friendly interface for running open-weights models locally, with Lemonade and the Pi agent included"
+pkgdesc="Friendly interface for running open-weights models locally, with the Pi agent included"
 arch=('x86_64')
 url="https://github.com/yudhanjaya/Shoggoth"
 license=('MIT')
 depends=('zlib' 'fuse2' 'openssl' 'zstd' 'libdrm')
+optdepends=('chromium: open Shoggoth in a window of its own (Chrome, Brave, Edge or Vivaldi work too)'
+            'webkit2gtk-4.1: a window of its own without a Chromium-family browser (or webkitgtk-6.0)'
+            'webkitgtk-6.0: a window of its own without a Chromium-family browser (or webkit2gtk-4.1)'
+            'python-gobject: a window of its own without a Chromium-family browser')
 options=('!strip' '!debug')
-provides=('shoggoth' 'zest')
-conflicts=('zest' 'zest-appimage')
-replaces=('zest-appimage')
+provides=('shoggoth')
 source=("$_name-$pkgver-x86_64.AppImage::$url/releases/download/v$pkgver/$_name-$pkgver-x86_64.AppImage"
         "$url/raw/v$pkgver/LICENSE")
 noextract=("$_name-$pkgver-x86_64.AppImage")
@@ -29,9 +31,6 @@ package() {
   install -Dm755 "$_name-$pkgver-x86_64.AppImage" "$pkgdir/opt/$pkgname/$_name.AppImage"
   install -d "$pkgdir/usr/bin"
   ln -s "/opt/$pkgname/$_name.AppImage" "$pkgdir/usr/bin/shoggoth"
-  # The old command still works, and says what it is called now.
-  printf '#!/bin/sh\necho "Zest is called Shoggoth now. Starting shoggoth..." >&2\nexec /usr/bin/shoggoth "$@"\n' > zest
-  install -Dm755 zest "$pkgdir/usr/bin/zest"
   install -Dm644 squashfs-root/shoggoth.desktop "$pkgdir/usr/share/applications/shoggoth.desktop"
   install -Dm644 squashfs-root/shoggoth.png "$pkgdir/usr/share/pixmaps/shoggoth.png"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

@@ -21,9 +21,11 @@ import engines
 import folders as folderstore
 import pipkgs
 import piup
-import provbase
+import projects
+import searchindex
+import enginebase
 import router
-import servers
+import connections
 import skills
 import store
 import uiauth
@@ -31,18 +33,15 @@ import util
 import workcopy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GATE = os.path.join(HERE, "pi", "zest-gate.js")
-SKILLS_EXT = os.path.join(HERE, "pi", "zest-skills.js")
-SEARCH_EXT = os.path.join(HERE, "pi", "zest-search.js")
-JOB_EXT = os.path.join(HERE, "pi", "zest-job.js")
-SKILLSMITH_EXT = os.path.join(HERE, "pi", "zest-skillsmith.js")
+GATE = os.path.join(HERE, "pi", "shoggoth-gate.js")
+SKILLS_EXT = os.path.join(HERE, "pi", "shoggoth-skills.js")
+SEARCH_EXT = os.path.join(HERE, "pi", "shoggoth-search.js")
+JOB_EXT = os.path.join(HERE, "pi", "shoggoth-job.js")
+SKILLSMITH_EXT = os.path.join(HERE, "pi", "shoggoth-skillsmith.js")
 MODES = ("ask", "edits", "auto", "plan")
 FORWARD = {"prompt", "steer", "follow_up", "abort", "clear_queue", "get_state", "get_session_stats", "set_model",
            "set_thinking_level", "compact", "get_available_models", "get_commands", "new_session"}
 IDLE_STOP = 20 * 60          # a quiet task's process is stopped after this long; reopening it resumes the transcript
-CHAT_PROMPT = ("You are Shoggoth, a friendly assistant running on the user's own computer. Answer clearly and concisely. "
-               "You cannot see or change any files in this conversation; if the user wants that, tell them to choose a folder to work in.")
-CHAT_SEARCH = " You can look things up with the web_search tool; the user is asked before each search."
 JOB_PROMPT = ("This is a background job. Nobody is watching each step, so work on your own toward the goal and only stop to ask "
               "the user something when you are truly blocked. Work in rounds: in each one make the most useful progress you can, "
               "then stop and say in one short sentence what you changed.")
@@ -50,10 +49,9 @@ MAKE_SKILL_PROMPT = ("Look back over this conversation. If something here worked
                      "the steps that worked, in order, short enough for a small model, with one example. Call save_skill with a "
                      "short name, a description saying when to use it, and the numbered steps as the body. If nothing here is "
                      "worth keeping, say so in one sentence and save nothing.")
-NOT_CHAT = ("sd-cpp", "whispercpp", "kokoro", "moonshine", "acestep", "thinksound", "trellis", "openmoss")
 JOB_ACTIVE = ("queued", "working", "paused")
-JOB_FINAL = ("done", "stopped", "failed")
 DEFAULT_ROUNDS = 10
+CHECK_IN = ("stuck", "round", "never")      # when a job stops to ask: only when stuck, after every round, or never
 DEFAULT_SECONDS = 2 * 3600
 
 DEFAULT_CTX = 131072         # 128k: the chat context window unless the person picks another in the chat bar
@@ -62,7 +60,7 @@ _load_lock = threading.Lock()   # one model load at a time; a second request wai
 _loading = {"model": None, "ctx": 0, "since": 0}      # the load in progress, for the chat bar
 _sessions = {}               # id -> Session (running processes only)
 _start_locks = {}            # id -> Lock, so starting one task never blocks reading the list
-_zest_port = {"v": 13306}
+_ui_port = {"v": 13306}
 _ctl = {}                    # job id -> Ctl for jobs whose orchestrator thread is alive
 _owner = {}                  # folder path -> job id of the live (not copy) job working there
 _down = {"on": False}        # Shoggoth is shutting down: jobs keep their state so the next start can offer to continue them
@@ -70,8 +68,8 @@ _changed = threading.Condition()
 _ver = {"n": 0}
 
 
-def set_zest_port(port):
-    _zest_port["v"] = int(port)
+def set_ui_port(port):
+    _ui_port["v"] = int(port)
 
 
 def touch():
@@ -121,7 +119,7 @@ def chat_models():
     return router.chat_models()
 
 
-def loaded_state(model, health=None):
+def loaded_state(model):
     """(in memory?, its context window in tokens or 0 when the engine doesn't say)."""
     return router.loaded(model)
 
@@ -187,7 +185,7 @@ def model_state():
 
     `auto_ctx` is what a load would ask for while the setting is "auto", so the chat bar can say "Auto (32k)" instead of only "auto"."""
     name, ctx = None, 0
-    live = [m for m in router.chat_models() if m["live"]]           # the providers' own lists (llama.cpp: router GET /models, status loaded)
+    live = [m for m in router.chat_models() if m["live"]]           # the engines' own lists (llama.cpp: router GET /models, status loaded)
     if live:
         name, ctx = live[0]["id"], live[0]["ctx"]
     with _lock:
@@ -206,8 +204,8 @@ def _busy_with(model):
     return [s for s in list(_sessions.values()) if s.running and s.task.get("model") == model]
 
 
-def _provider_busy(pid):
-    """Is any chat answering through provider `pid`? The router asks before it stops an engine to make room."""
+def _engine_busy(pid):
+    """Is any chat answering through engine `pid`? The router asks before it stops an engine to make room."""
     for s in list(_sessions.values()):
         if s.running:
             p, _ = router.resolve(s.task.get("model", ""))
@@ -216,7 +214,7 @@ def _provider_busy(pid):
     return False
 
 
-router.busy_checks.append(_provider_busy)
+router.busy_checks.append(_engine_busy)
 
 
 def load_model(model, ctx=None, force=False):
@@ -236,7 +234,7 @@ def load_model(model, ctx=None, force=False):
         touch()
         try:
             ep = router.activate(model, opts={"ctx": ctx, "exact": True, "force": force})
-        except provbase.ProviderError as e:
+        except enginebase.EngineError as e:
             return False, str(e), cur
         finally:
             with _lock:
@@ -272,32 +270,32 @@ def ensure_loaded(model, s=None):
         return
     try:
         router.held()                      # a tune has the graphics cards, even for a model that is loaded
-    except provbase.ProviderError as e:
+    except enginebase.EngineError as e:
         raise ValueError(str(e))
     want = want_ctx(model)
     isl, cur = loaded_state(model)
     if isl and (not cur or cur >= want or router.fixed_ctx(model)):
         return
     if s:
-        s.push({"type": "zest_loading", "model": model, "ctx": want})
+        s.push({"type": "shoggoth_loading", "model": model, "ctx": want})
 
     def step(text):
         if s:
-            s.push({"type": "zest_loading_step", "model": model, "text": text})
+            s.push({"type": "shoggoth_loading_step", "model": model, "text": text})
     with _load_lock:
         with _lock:
             _loading.update(model=model, ctx=want, since=time.time())
         touch()
         try:
             ep = router.activate(model, progress=step, opts={"ctx": want})
-        except provbase.ProviderError as e:
+        except enginebase.EngineError as e:
             raise ValueError(str(e))
         finally:
             with _lock:
                 _loading.update(model=None, ctx=0, since=0)
     touch()
     if s:
-        s.push({"type": "zest_loaded", "model": model, "ctx": (ep.get("ctx") or want) if router.fixed_ctx(model) else want})
+        s.push({"type": "shoggoth_loaded", "model": model, "ctx": (ep.get("ctx") or want) if router.fixed_ctx(model) else want})
 
 
 def _pi_model(m, window):
@@ -312,12 +310,12 @@ def model_api(m):
     service it comes from (engines.d), else OpenAI chat completions."""
     if m.get("api") in engines.APIS:
         return m["api"]
-    entry = servers.get(m.get("engine") or "") or {}
-    return engines.api_for(entry.get("preset") or "", m.get("pi_model") or m.get("id"))
+    entry = connections.get(m.get("engine") or "") or {}
+    return engines.api_for(entry.get("engine") or "", m.get("pi_model") or m.get("id"))
 
 
 def _provider_map(models, default, ctx=0):
-    """The `providers` part of Pi's models.json: one provider per engine (or connected server), each with its models."""
+    """The `providers` part of Pi's models.json (Pi's word): one Pi provider per engine (or connection), each with its models."""
     providers, groups = {}, {}
     for m in models:
         groups.setdefault(m["pi_provider"], []).append(m)
@@ -326,7 +324,7 @@ def _provider_map(models, default, ctx=0):
         if first.get("pi_url"):                                  # an engine with its own server per model: talk to it directly
             url, key = first["pi_url"], first.get("pi_key") or name
         else:
-            ep = router.get(first["engine"]).pi_endpoint(_zest_port["v"]) or {}
+            ep = router.get(first["engine"]).pi_endpoint(_ui_port["v"]) or {}
             url, key = ep.get("base_url", ""), ep.get("key", name)
         entries = []
         for m in ms:
@@ -379,7 +377,7 @@ def sync_models():
 
 
 def pi_packages():
-    """The unpacked folders of the Pi packages that are switched on (none by default: every package starts off). Pi loads a folder
+    """The unpacked folders of the Pi packages that are switched on. A package is on once installed, until the person switches it off. Pi loads a folder
     path as a local package as is; its skills are not loaded from here (--no-skills), skills.live_dir() hands them over instead."""
     return [p["dir"] for p in pipkgs.active()]
 
@@ -419,40 +417,44 @@ def search_config():
 
 
 def search_public():
-    """What the page may see: never the keys themselves."""
+    """What the page may see: the on/off switch and the email, never a key (search needs none)."""
     c = search_config()
-    return {"enabled": bool(c.get("enabled", True)), "provider": c.get("provider") or "duckduckgo",
-            "has_brave": bool(c.get("brave_key")), "has_tavily": bool(c.get("tavily_key"))}
+    return {"enabled": bool(c.get("enabled", True)), "email": str(c.get("email") or ""), "ask": bool(c.get("ask", True))}
 
 
-def set_search(enabled=None, provider=None, brave_key=None, tavily_key=None):
-    """Change any of the web search settings; a key left as None is kept, "" removes it."""
+def set_search(enabled=None, email=None, ask=None):
+    """Change the web search settings. The email is optional: OpenAlex gives searches sent with one their own daily allowance."""
     s = store.load()
     c = dict(s.get("search") or {})
-    was = bool(c.get("enabled", True))
+    was = (bool(c.get("enabled", True)), bool(c.get("ask", True)))
+    if ask is not None:
+        c["ask"] = bool(ask)
     if enabled is not None:
         c["enabled"] = bool(enabled)
-    if provider in ("duckduckgo", "brave", "tavily"):
-        c["provider"] = provider
-    if brave_key is not None:
-        c["brave_key"] = str(brave_key).strip()
-    if tavily_key is not None:
-        c["tavily_key"] = str(tavily_key).strip()
+    if email is not None:
+        addr = str(email).strip()[:200]
+        if addr and "@" not in addr:
+            raise ValueError("That doesn't look like an email address. Type one like name@example.com, or leave the field empty.")
+        c["email"] = addr
     s["search"] = c
     store.save(s)
-    if was != bool(c.get("enabled", True)):
-        restart_idle()       # Pi learns whether it has the tool when it starts
+    if was != (bool(c.get("enabled", True)), bool(c.get("ask", True))):
+        restart_idle()       # Pi learns whether it has the tool, and whether to ask first, when it starts
 
 
 def _env(mode="ask", inject=(), extra_folders=(), allow=(), jobs=False, own_skills="", task_id="", model=""):
     e = dict(os.environ)
     for k in ("SHOGGOTH_OWN_SKILLS", "SHOGGOTH_TASK_ID", "SHOGGOTH_MODEL"):
         e.pop(k, None)                     # never inherited: save_skill is offered only where Shoggoth says so
+    e.pop("SHOGGOTH_TOKEN", None)          # the master secret, if it was set in our own environment: the agent's shell must not see it
     e.update(PI_CODING_AGENT_DIR=agent_dir(), PI_OFFLINE="1", PI_TELEMETRY="0", PI_SKIP_VERSION_CHECK="1",
              SHOGGOTH_APPROVAL=mode, SHOGGOTH_INJECT=json.dumps(list(inject)), NO_COLOR="1",
              SHOGGOTH_FOLDERS=json.dumps(list(extra_folders)), SHOGGOTH_ALLOW=json.dumps(list(allow)),
-             SHOGGOTH_SEARCH="1" if search_enabled() else "0", SHOGGOTH_SEARCH_URL="http://127.0.0.1:%d/ui/search" % _zest_port["v"],
-             SHOGGOTH_SEARCH_KEY=uiauth.token(), SHOGGOTH_JOBS="1" if jobs else "0")
+             SHOGGOTH_SEARCH="1" if search_enabled() else "0", SHOGGOTH_SEARCH_ASK="0" if (store.load().get("search") or {}).get("ask") is False else "1", SHOGGOTH_SEARCH_URL="http://127.0.0.1:%d/ui/search" % _ui_port["v"],
+             SHOGGOTH_READ_URL="http://127.0.0.1:%d/ui/read" % _ui_port["v"],
+             SHOGGOTH_LIGHTPANDA_URL="http://127.0.0.1:%d/ui/lightpanda" % _ui_port["v"],
+             SHOGGOTH_SEARCH_KEY=uiauth.search_token(), SHOGGOTH_JOBS="1" if jobs else "0",
+             LIGHTPANDA_DISABLE_TELEMETRY="true", LIGHTPANDA_DISABLE_CORE_DUMP="1")   # a lightpanda the agent runs itself reports nothing
     if own_skills:                         # the folder save_skill writes to; without it the tool does not exist
         e.update(SHOGGOTH_OWN_SKILLS=own_skills, SHOGGOTH_TASK_ID=task_id, SHOGGOTH_MODEL=model)
     return e
@@ -524,14 +526,14 @@ def _doing(sid):
 def _job_summary(t, parent_seen=0):
     j = t["job"]
     s = _sessions.get(t["id"])
-    need = (len(s.pending) if s else 0) + (1 if j.get("wait_reason") == "review" and j["state"] == "paused" else 0)
+    need = (len(s.pending) if s else 0) + (1 if j.get("wait_reason") in ("review", "stuck") and j["state"] == "paused" else 0)
     results = j.get("results", [])
     series = [r.get("metric") for r in results]
     doing = ""
     if j["state"] == "queued":
-        doing = "Waiting for another job in this folder"
+        doing = "Waiting in line for the model"
     elif j["state"] == "paused":
-        doing = "Waiting for you to continue" if j.get("wait_reason") == "review" else "Paused"
+        doing = {"review": "Waiting for you to continue", "stuck": "Stuck, waiting for you"}.get(j.get("wait_reason"), "Paused")
     elif j["state"] == "working":
         doing = ("Waiting for you" if need else (s.doing if s and s.alive() and s.doing else "Thinking…"))
     return {"id": t["id"], "title": t["title"], "goal": j["goal"], "state": j["state"], "round": j.get("round", 0),
@@ -540,7 +542,30 @@ def _job_summary(t, parent_seen=0):
             "copy_state": j.get("copy_state", ""), "doing": doing, "need": need, "started": j.get("started", 0),
             "finished": j.get("finished", 0), "stop_reason": j.get("stop_reason", ""), "after_msgs": j.get("after_msgs", 0),
             "unseen": bool(j.get("finished") and j["finished"] > parent_seen), "review": bool(j.get("review")),
-            "wait_reason": j.get("wait_reason", ""), "updated": t.get("updated", 0), "last_note": j.get("last_note", "")}
+            "wait_reason": j.get("wait_reason", ""), "stuck_msg": j.get("stuck_msg", "") if j.get("wait_reason") == "stuck" else "",
+            "fresh_count": j.get("fresh_count", 0), "updated": t.get("updated", 0), "last_note": j.get("last_note", ""),
+            "check_in": j.get("check_in") or ("round" if j.get("review") else "stuck"), "source": j.get("source") or ("chat" if t.get("parent") else "jobs"),
+            "project": t.get("project", ""),
+            "parent": t.get("parent", ""), "origin": j.get("origin", ""), "model": t.get("model", ""), "line_at": j.get("line_at") or j.get("created", 0),
+            "created": j.get("created") or t.get("created", 0)}
+
+
+def all_jobs():
+    """Every job, newest first, for the Jobs page: the ones a chat started and the ones started on their own."""
+    with _lock:
+        tasks = _load_index()
+    chats = {t["id"]: t for t in tasks if not _is_job(t)}
+    out = []
+    for t in tasks:
+        if _is_job(t):
+            p = chats.get(t.get("parent"))
+            row = _job_summary(t, (p or {}).get("seen", 0) if p else t.get("seen", 0))
+            row["parent_title"] = p["title"] if p else ""
+            out.append(row)
+    line = sorted((j for j in out if j["state"] == "queued"), key=lambda j: j["line_at"])
+    for i, j in enumerate(line):
+        j["line"] = i + 1
+    return sorted(out, key=lambda j: j["created"], reverse=True)
 
 
 def list_tasks():
@@ -607,7 +632,8 @@ def _lower(s):
 def state():
     cmd, where = find_pi()
     return {"pi": {"found": bool(cmd), "where": where, "version": piup.summary()["active"] and piup.summary()["active"]["version"]},
-            "tasks": list_tasks(), "modes": list(MODES), "folders": folderstore.recent(8), "busy": busy(), "search": search_public(), "home": home_dir()}
+            "tasks": list_tasks(), "jobs": all_jobs(), "projects": projects.summary(_load_index()), "offers": projects.offers(_load_index()),
+            "modes": list(MODES), "folders": folderstore.recent(8), "busy": busy(), "search": search_public(), "home": home_dir()}
 
 
 def _clean_folders(extra, cwd):
@@ -629,10 +655,16 @@ def home_dir():
     return os.path.realpath(os.path.expanduser("~"))
 
 
-def create(cwd, mode=None, model="", extra_folders=None):
+def create(cwd, mode=None, model="", extra_folders=None, project=""):
     """Every chat is a working session with the full toolset (read, edit, run commands) in a folder. Without a folder
-    it works in the person's home folder, which the page says plainly, and which starts on "Ask first"."""
+    it works in the person's home folder, which the page says plainly, and which starts on "Ask first".
+    In a project, it starts in the project's folder when none is given."""
     sid = uuid.uuid4().hex[:12]
+    proj = projects.get(project) if project else None
+    if project and not proj:
+        raise ValueError("No such project.")
+    if proj and proj.get("folder") and not str(cwd or "").strip():
+        cwd = proj["folder"]
     home = not str(cwd or "").strip()
     cwd = home_dir() if home else os.path.realpath(os.path.expanduser(str(cwd)))
     if not os.path.isdir(cwd):
@@ -641,7 +673,7 @@ def create(cwd, mode=None, model="", extra_folders=None):
         mode = "ask" if home else (folderstore.get(cwd)["mode"] or "ask")
     task = {"id": sid, "kind": "chat", "title": "New chat", "cwd": cwd, "chat": False, "home": home, "mode": mode, "model": model,
             "folders": _clean_folders(extra_folders, cwd), "created": time.time(), "updated": time.time(),
-            "seen": time.time()}
+            "seen": time.time(), "project": project or ""}
     if not home:
         folderstore.touch(cwd)
     with _lock:
@@ -669,6 +701,11 @@ def delete(sid):
         shutil.rmtree(os.path.join(store.data_dir(), "cowork", "jobs", jid), ignore_errors=True)
     with _lock:
         _save_index([k for k in _load_index() if k["id"] not in ids])
+    for x in ids:                                             # out of search now, not at the next refresh
+        try:
+            searchindex.forget(x)
+        except Exception:                                     # noqa: BLE001 - a broken index must never stop a delete
+            pass
     touch()
 
 
@@ -706,10 +743,6 @@ def set_folders(sid, extra):
     _update_meta(sid, folders=clean)
 
 
-def rename(sid, title):
-    _update_meta(sid, title=str(title).strip()[:120] or "Untitled task")
-
-
 def seen(sid):
     """The person has looked at this chat: finished jobs under it stop showing as new."""
     _update_meta(sid, seen=time.time())
@@ -741,7 +774,6 @@ class Session:
         self.doing = ""
         self.last_text = ""
         self.msg_count = 0
-        self.stopping = False
         self.tl = []                # [[start, end, kind]] what the agent has been doing, for the ribbon
         self._seg = None
         if _is_job(task):
@@ -783,25 +815,21 @@ class Session:
         sdir = os.path.join(store.data_dir(), "cowork", "sessions", self.id)
         os.makedirs(sdir, exist_ok=True)
         args = cmd + ["--mode", "rpc", "--session-dir", sdir, "--no-approve", "-e", GATE, "-e", SKILLS_EXT, "-e", SEARCH_EXT, "-e", JOB_EXT, "-e", SKILLSMITH_EXT]
-        chat = bool(t.get("chat"))
-        if chat:
-            inject = skills.inline()                   # no tools in a plain chat, so the short skills are put in the prompt
-            args += ["--no-skills"]
-        else:
-            live, _ = skills.live_dir()
-            inject = skills.bootstrap()
-            args += ["--no-skills", "--skill", live]
+        # Every chat is a co-work session with Pi's full toolset; one without a project folder works in the home folder.
+        live, _ = skills.live_dir()
+        inject = skills.bootstrap()
+        args += ["--no-skills", "--skill", live]
         if any(f.endswith(".jsonl") for f in os.listdir(sdir)):
             args.append("--continue")
-        if chat:
-            # no file tools in a plain chat; extension tools (web search) stay
-            args += ["--no-builtin-tools", "--system-prompt", CHAT_PROMPT + (CHAT_SEARCH if search_enabled() else "")]
-        else:
-            note = _folders_note(t)
-            if _is_job(t):
-                note = (JOB_PROMPT + " " + note).strip()
-            if note:
-                args += ["--append-system-prompt", note]
+        note = _folders_note(t)
+        if _is_job(t):
+            note = (JOB_PROMPT + " " + note).strip()
+        proj = projects.get(t.get("project"))
+        if proj and proj.get("instructions", "").strip():
+            note = (note + "\n\nThis chat is part of the project \"%s\". The person's standing instructions for it:\n%s" % (
+                proj["name"], proj["instructions"].strip())).strip()
+        if note:
+            args += ["--append-system-prompt", note]
         if t.get("model"):
             chosen = router.info(t["model"]) or {}
             args += ["--provider", chosen.get("pi_provider", "llamacpp"), "--model", chosen.get("pi_model", router.canon(t["model"]))]
@@ -831,11 +859,10 @@ class Session:
             self.proc.stdin.write((json.dumps(cmd) + "\n").encode())
             self.proc.stdin.flush()
         except (OSError, ValueError):
-            self.push({"type": "zest_error", "message": "The agent stopped. Send a message to start it again."})
+            self.push({"type": "shoggoth_error", "message": "The agent stopped. Send a message to start it again."})
         return cmd["id"]
 
     def stop(self):
-        self.stopping = True
         if self.alive():
             try:
                 self.proc.stdin.close()
@@ -853,8 +880,8 @@ class Session:
             self.events.append((self.seq, rec))
             self.cond.notify_all()
             seq = self.seq
-        if rec.get("type") in ("agent_start", "agent_settled", "extension_ui_request", "zest_answered", "zest_exit", "zest_error",
-                               "tool_execution_start", "tool_execution_end", "zest_ready", "queue_update"):
+        if rec.get("type") in ("agent_start", "agent_settled", "extension_ui_request", "shoggoth_answered", "shoggoth_exit", "shoggoth_error",
+                               "tool_execution_start", "tool_execution_end", "shoggoth_ready", "queue_update"):
             touch()
         return seq
 
@@ -871,7 +898,7 @@ class Session:
         self.running = False
         self.mark(None)
         self.save_tl()
-        self.push({"type": "zest_exit", "code": self.proc.poll()})
+        self.push({"type": "shoggoth_exit", "code": self.proc.poll()})
 
     def _read_err(self):
         tail = []
@@ -879,7 +906,7 @@ class Session:
             tail = (tail + [raw.decode("utf8", "replace").rstrip()])[-12:]
         if tail and self.proc.poll():
             self.err = "\n".join(tail)
-            self.push({"type": "zest_error", "message": self.err})
+            self.push({"type": "shoggoth_error", "message": self.err})
 
     def _handle(self, rec):
         t = rec.get("type")
@@ -889,7 +916,7 @@ class Session:
             if rec.get("success"):
                 msgs = (rec.get("data") or {}).get("messages", [])
                 self.msg_count = len(msgs)
-                self._compact({"type": "zest_history", "messages": msgs})
+                self._compact({"type": "shoggoth_history", "messages": msgs})
             self.ready.set()
             return
         if t == "agent_start":
@@ -960,7 +987,7 @@ class Session:
         self.proc.stdin.flush()
         self.doing = "Thinking…"
         self.mark("think")
-        self.push({"type": "zest_answered", "id": rec.get("id")})
+        self.push({"type": "shoggoth_answered", "id": rec.get("id")})
 
     def since(self, cursor, wait=15):
         with self.cond:
@@ -1082,7 +1109,7 @@ def session(sid, start=True):
         s = Session(task)
         s.start()
         s.ready.wait(20)          # the transcript so far goes out before anything new happens
-        s.ready_rec = {"type": "zest_ready", "model": task.get("model", ""), "ctx": ctx, "mode": task.get("mode", "ask"),
+        s.ready_rec = {"type": "shoggoth_ready", "model": task.get("model", ""), "ctx": ctx, "mode": task.get("mode", "ask"),
                        "cwd": task["cwd"], "chat": bool(task.get("chat")), "home": bool(task.get("home")), "models": [m["id"] for m in models],
                        "kind": task.get("kind", "chat"), "folders": task.get("folders", []), "parent": task.get("parent", "")}
         s.push(s.ready_rec)
@@ -1127,7 +1154,7 @@ def command(sid, cmd):
             _update_meta(sid, title=" ".join(str(cmd.get("message", "")).split())[:60] or "New chat")
         notes = (t or {}).get("pending_notes") or []
         if notes:
-            cmd = dict(cmd, message="<zest-note>%s</zest-note>\n%s" % (" ".join(notes), cmd.get("message", "")))
+            cmd = dict(cmd, message="<shoggoth-note>%s</shoggoth-note>\n%s" % (" ".join(notes), cmd.get("message", "")))
             _update_meta(sid, pending_notes=[])
         if s.running:
             cmd = dict(cmd, streamingBehavior="steer")
@@ -1136,7 +1163,7 @@ def command(sid, cmd):
             try:
                 ensure_loaded((t or {}).get("model", ""), s)
             except ValueError as e:
-                s.push({"type": "zest_load_failed", "message": str(e), "model": (t or {}).get("model", "")})
+                s.push({"type": "shoggoth_load_failed", "message": str(e), "model": (t or {}).get("model", "")})
                 raise
             finally:
                 s.loading = False
@@ -1166,7 +1193,7 @@ def set_mode(sid, mode):
     s = session(sid, start=False)
     if s:
         s.task["mode"] = mode
-        s.send({"type": "prompt", "message": "/zest-mode " + mode})
+        s.send({"type": "prompt", "message": "/shoggoth-mode " + mode})
 
 
 def remember_allow(sid, key):
@@ -1205,6 +1232,7 @@ class Ctl:
     def __init__(self):
         self.stop = False
         self.pause = False
+        self.fresh = False          # the person chose Start fresh: clear the model's history before the next round
         self.cont = threading.Event()
         self.thread = None
 
@@ -1222,25 +1250,31 @@ def busy():
     return any(s.alive() and (s.running or s.pending) for s in list(_sessions.values()))
 
 
-def last_activity():
-    return time.time() if busy() else max([s.last for s in list(_sessions.values())] or [0])
-
-
 def _short(text, n=60):
     t = " ".join(str(text or "").split())
     return t[:n].rstrip() + ("…" if len(t) > n else "")
 
 
 def create_job(parent, spec):
-    """Start a background job from a chat. spec: goal, check, check_kind, rounds, seconds, review, copy, allow."""
-    p = get_task(parent)
-    if not p or _is_job(p):
-        raise ValueError("no such chat")
+    """Start a background job. From a chat (parent is its id), or on its own with spec["folder"] (the Jobs page, the command line).
+    spec: goal, check, check_kind, rounds, seconds, check_in (stuck | round | never; the old review=True means round), copy, allow,
+    folder, model, title, source (chat | jobs | cli)."""
+    if parent:
+        p = get_task(parent)
+        if not p or _is_job(p):
+            raise ValueError("no such chat")
+    else:
+        if not spec.get("folder") and spec.get("project"):
+            spec = dict(spec, folder=(projects.get(spec["project"]) or {}).get("folder", ""))
+        folder = os.path.realpath(os.path.expanduser(str(spec.get("folder") or "")))
+        if not spec.get("folder") or not os.path.isdir(folder):
+            raise ValueError("Choose the folder the job works in.")
+        p = {"id": "", "cwd": folder, "chat": False, "home": folder == home_dir(), "folders": [], "model": ""}
     goal = " ".join(str(spec.get("goal", "")).split()) if "\n" not in str(spec.get("goal", "")) else str(spec.get("goal", "")).strip()
     if not goal:
         raise ValueError("Say what the job should achieve.")
     if p.get("chat") or p.get("home"):
-        raise ValueError("Choose a project folder for this chat first. A job needs somewhere to work. Your whole home folder is too much to work on.")
+        raise ValueError("A job needs a project folder to work in. Your whole home folder is too much to work on.")
     check = str(spec.get("check", "")).strip()
     kind = spec.get("check_kind") if spec.get("check_kind") in ("command", "words") else ("command" if re.match(r"^[\w./-]+( |$)", check) and check else "words")
     if not check:
@@ -1264,23 +1298,37 @@ def create_job(parent, spec):
         except (ValueError, OSError) as e:
             shutil.rmtree(_copy_root(jid), ignore_errors=True)
             raise ValueError(str(e))
-    s = _sessions.get(parent)
+    s = _sessions.get(parent) if parent else None
     after = s.msg_count if s else 0
     extra = [dict(f, access="read") if copy else f for f in p.get("folders", [])]
     allow = [k for k in (folderstore.valid_key(x) for x in spec.get("allow", []) or []) if k]
     for k in allow:
         folderstore.allow_add(origin, k)
+    check_in = spec.get("check_in") if spec.get("check_in") in CHECK_IN else ("round" if spec.get("review") else "stuck")
+    source = spec.get("source") if spec.get("source") in ("chat", "jobs", "cli") else ("chat" if parent else "jobs")
     job = {"goal": goal, "check": check, "check_kind": kind, "rounds_max": rounds, "seconds_max": seconds,
-           "review": bool(spec.get("review")), "copy": copy, "watched": watched, "origin": origin, "allow": allow, "state": "queued", "round": 0,
+           "review": check_in == "round", "check_in": check_in, "source": source, "line_at": time.time(), "copy": copy, "watched": watched, "origin": origin, "allow": allow, "state": "queued", "round": 0,
            "results": [], "notes": [], "after_msgs": after, "spent_before": 0, "created": time.time()}
-    task = {"id": jid, "kind": "job", "parent": parent, "title": _short(spec.get("title") or next((l for l in goal.splitlines() if l.strip() and not l.strip().endswith(":")), goal), 60), "cwd": cwd,
-            "chat": False, "mode": "edits", "model": spec.get("model") or p.get("model", ""), "folders": extra,
+    project = spec.get("project") if spec.get("project") and projects.get(spec.get("project")) else (p.get("project") or "")
+    task = {"id": jid, "kind": "job", "parent": parent, "project": project, "title": _short(spec.get("title") or next((l for l in goal.splitlines() if l.strip() and not l.strip().endswith(":")), goal), 60), "cwd": cwd,
+            "chat": False, "mode": "edits", "model": spec.get("model") or p.get("model", "") or _default_model(), "folders": extra,
             "created": time.time(), "updated": time.time(), "job": job}
     with _lock:
         _save_index(_load_index() + [task])
-    _update_meta(parent, updated=time.time())
+    if parent:
+        _update_meta(parent, updated=time.time())
     _start_thread(jid)
     return task
+
+
+def _default_model():
+    """The model a job uses when nobody chose one: what is loaded now, else the first chat model."""
+    try:
+        models = chat_models()
+    except Exception:
+        return ""
+    live = [m["id"] for m in models if m.get("live")]
+    return live[0] if live else (models[0]["id"] if models else "")
 
 
 def _start_thread(jid):
@@ -1292,17 +1340,22 @@ def _start_thread(jid):
 
 
 def recover():
-    """Called once at startup: any job that was working when Shoggoth closed is now interrupted, and can be continued."""
+    """Called once at startup: any job that was working when Shoggoth closed is now interrupted, and can be continued.
+    A chat saved by an older Shoggoth as a plain chat (no tools, no folder) becomes a home-folder chat that asks first."""
     with _lock:
         tasks = _load_index()
         changed = False
         for t in tasks:
+            if t.get("chat") and not _is_job(t):
+                t.update(chat=False, home=True, cwd=home_dir(), mode="ask")
+                changed = True
             j = t.get("job")
             if j and j["state"] in JOB_ACTIVE:
                 j["state"] = "interrupted"
                 j["spent_before"] = _spent(j)
                 j["resumed_at"] = None
                 j["wait_reason"] = ""
+                j["stuck_msg"] = ""
                 changed = True
         if changed:
             _save_index(tasks)
@@ -1352,17 +1405,54 @@ def _job_main(jid, c):
         touch()
 
 
+def _folder_busy(t):
+    """A job in the folder itself waits while another live job holds that folder."""
+    if t["job"].get("copy"):
+        return False
+    owner = _owner.get(t["cwd"])
+    c = _ctl.get(owner) if owner else None
+    return bool(owner and owner != t["id"] and c and c.thread and c.thread.is_alive())
+
+
+def _take_turn(jid, live, cwd):
+    """One job works at a time: they share the model. It is this job's turn when no other job is working and it is first in line
+    (a job whose folder another job holds lets the next one go first). Its folder is claimed in the same step, so nothing can
+    take it between the two."""
+    with _lock:
+        jobs = [t for t in _load_index() if _is_job(t)]
+        for t in jobs:
+            c = _ctl.get(t["id"])
+            if t["id"] != jid and t["job"]["state"] == "working" and c and c.thread and c.thread.is_alive():
+                return False
+        line = sorted((t for t in jobs if t["job"]["state"] == "queued" and t["id"] in _ctl and not _folder_busy(t)),
+                      key=lambda t: t["job"].get("line_at") or t["job"].get("created", 0))
+        if line and line[0]["id"] != jid:
+            return False
+        if live and not _claim(cwd, jid):
+            return False
+        j = get_task(jid)["job"]
+        _set_state(jid, "working", started=j.get("started") or time.time(), wait_reason="")
+        return True
+
+
+def _wait_turn(jid, c, live, cwd):
+    """Wait in line (and, for a job in the folder itself, for the folder). False when it was stopped while waiting."""
+    while True:
+        if c.stop:
+            return False
+        if _take_turn(jid, live, cwd):
+            return True
+        if get_task(jid)["job"]["state"] != "queued":
+            _set_state(jid, "queued")
+        time.sleep(1)
+
+
 def _job_loop(jid, c, live):
     t = get_task(jid)
     j = t["job"]
     cwd = t["cwd"]
-    if live:
-        while not _claim(cwd, jid):
-            _set_state(jid, "queued")
-            if c.stop:
-                return _finish(jid, "stopped", "Stopped before it started.")
-            time.sleep(1)
-    _set_state(jid, "working", started=j.get("started") or time.time(), wait_reason="")
+    if not _wait_turn(jid, c, live, cwd):
+        return _finish(jid, "stopped", "Stopped before it started.")
     if j["check_kind"] == "command" and not j["results"]:
         res = _run_check(jid, j["check"], cwd)
         base = dict(res, n=0, t1=time.time(), note="Before the job started")
@@ -1382,7 +1472,13 @@ def _job_loop(jid, c, live):
             c.pause = False
             if c.stop:
                 continue
-            _set_state(jid, "working", wait_reason="")
+            if c.fresh:
+                c.fresh = False
+                _fresh_start(jid)
+            _update_job(jid, wait_reason="", stuck_msg="")
+            _set_state(jid, "queued")             # back in line: another job may have used the model meanwhile
+            if not _wait_turn(jid, c, live, cwd):
+                continue
             continue
         n = j["round"] + 1
         if n > j["rounds_max"]:
@@ -1407,10 +1503,14 @@ def _job_loop(jid, c, live):
         last = j["results"][-1]
         if last.get("ok"):
             return _finish(jid, "done", last.get("done_reason") or "The check passes.")
-        series = [r.get("metric") for r in j["results"] if r.get("metric") is not None]
-        if len(series) >= 3 and series[-1] >= series[-3] and len(series) == len(j["results"]):
-            return _finish(jid, "stopped", "The failure count stopped falling, so it stopped to avoid going in circles.")
-        if j.get("review"):
+        why = _stuck(j) if j.get("check_in", "stuck") != "never" else ""
+        if why:
+            # Two rounds without getting closer: ask the person before spending more. Start fresh clears the model's memory of
+            # this job and hands it a short note on what was tried, which gets a small model out of a rut more often than more rounds.
+            _update_job(jid, wait_reason="stuck", stuck_msg=why)
+            c.pause = True
+            continue
+        if j.get("check_in") == "round" or (j.get("review") and "check_in" not in j):
             _update_job(jid, wait_reason="review")
             c.pause = True
 
@@ -1426,6 +1526,8 @@ def _round(jid, c, n):
     if notes:
         _update_job(jid, notes=[])
     prompt = _round_prompt(j, n, notes)
+    if j.get("fresh_pending"):
+        _update_job(jid, fresh_pending=False)
     s.send({"type": "prompt", "message": prompt})
     t0 = time.time()
     while True:
@@ -1466,6 +1568,49 @@ def _round(jid, c, n):
     return "settled"
 
 
+STUCK_ROUNDS = 2
+
+
+def _stuck(j):
+    """Why the job looks stuck, or "". Only a command check can say: it is stuck when STUCK_ROUNDS rounds in a row (counted since the
+    last fresh start) failed without getting closer than the result before them: the failure count did not fall, or, with no count
+    to read, the check failed with exactly the same output."""
+    if j.get("check_kind") != "command":
+        return ""
+    rs = j.get("results", [])[j.get("fresh_from", 0):]
+    if len(rs) < STUCK_ROUNDS + 1:
+        return ""
+    ref, last = rs[-(STUCK_ROUNDS + 1)], rs[-STUCK_ROUNDS:]
+    if any(r.get("ok") for r in last):
+        return ""
+    ms = [r.get("metric") for r in [ref] + last]
+    if all(m is not None for m in ms):
+        if ms[-1] < ms[0]:
+            return ""
+    elif not all(r.get("summary") == ref.get("summary") and r.get("tail") == ref.get("tail") for r in last):
+        return ""
+    return "%d rounds in a row did not get the check any closer. It still says: %s." % (STUCK_ROUNDS, last[-1].get("summary") or "it fails")
+
+
+def _fresh_start(jid):
+    """Start the job's model over with an empty history. The files keep every change made so far; only the conversation goes.
+    The old transcript is moved aside (not deleted), so Pi starts a new session instead of continuing it."""
+    stop(jid)
+    sdir = os.path.join(store.data_dir(), "cowork", "sessions", jid)
+    j = get_task(jid)["job"]
+    n = int(j.get("fresh_count", 0)) + 1
+    if os.path.isdir(sdir):
+        keep = os.path.join(sdir, "before-fresh-start-%d" % n)
+        for f in os.listdir(sdir):
+            if f.endswith(".jsonl"):
+                os.makedirs(keep, exist_ok=True)
+                os.replace(os.path.join(sdir, f), os.path.join(keep, f))
+    rs = j.get("results", [])[j.get("fresh_from", 0):]
+    tried = [r for r in rs if r.get("n", 0) > 0 and r.get("note")]
+    _update_job(jid, fresh_from=len(j.get("results", [])) - 1, fresh_count=n, fresh_pending=True,
+                fresh_tried=["Round %d: %s" % (r["n"], r["note"]) for r in tried][-6:])
+
+
 def _note(text):
     t = re.sub(r"^\s*STATUS:.*$", "", str(text or ""), flags=re.I | re.M).strip()
     first = re.split(r"(?<=[.!?])\s|\n", t, 1)[0] if t else ""
@@ -1476,15 +1621,21 @@ def _round_prompt(j, n, notes):
     goal = j["goal"]
     check = j.get("check", "")
     lines = []
-    if n == 1:
+    if n == 1 or j.get("fresh_pending"):
         lines.append("Goal: " + goal)
         if j["check_kind"] == "command":
-            base = (j.get("results") or [{}])[0]
+            base = (j.get("results") or [{}])[-1 if j.get("fresh_pending") else 0]
             lines.append("It is done when this command passes: " + check)
             if base.get("summary"):
                 lines.append("Right now it gives: %s.%s" % (base["summary"], ("\n```\n%s\n```" % base["tail"]) if base.get("tail") else ""))
         elif check:
             lines.append("It is done when: " + check)
+        if j.get("fresh_pending"):
+            tried = j.get("fresh_tried") or []
+            lines.append("This is a fresh start. An earlier attempt at this job got stuck: the check stopped improving. The files still "
+                         "have its changes, so look at them before you change anything." +
+                         (" What it tried, round by round:\n" + "\n".join("- " + x for x in tried) if tried else "") +
+                         "\nThat approach did not work. Try a different one.")
         lines.append("Work on it now. Stop when you have made a round of progress and say in one sentence what you changed.")
     else:
         prev = j["results"][-1] if j.get("results") else {}
@@ -1553,7 +1704,9 @@ def job_detail(jid):
     now = time.time()
     d.update(results=[{k: r.get(k) for k in ("n", "ok", "metric", "summary", "note", "t1")} for r in j.get("results", [])],
              timeline=[x for x in tl if x[1] > now - 3600], now=now, origin=j.get("origin", ""), cwd=t["cwd"],
-             parent=t.get("parent", ""), mode=t.get("mode", "edits"), allow=j.get("allow", []), notes=j.get("notes", []))
+             parent=t.get("parent", ""), mode=t.get("mode", "edits"), allow=j.get("allow", []), notes=j.get("notes", []),
+             tail=(j.get("results") or [{}])[-1].get("tail", ""), fresh_tried=j.get("fresh_tried", []),
+             parent_title=parent.get("title", ""), doing_now=_doing(jid))
     return d
 
 
@@ -1568,6 +1721,18 @@ def ctl_job(jid, action):
         if alive and j["state"] == "working":
             c.pause = True
             touch()
+    elif action == "up":
+        if j["state"] != "queued":
+            raise ValueError("Only a job waiting in line can move up.")
+        firsts = [k["job"].get("line_at") or 0 for k in _load_index() if _is_job(k) and k["job"]["state"] == "queued" and k["id"] != jid]
+        _update_job(jid, line_at=min(firsts + [j.get("line_at") or time.time()]) - 1)
+    elif action == "fresh":
+        if not (alive and j["state"] == "paused"):
+            raise ValueError("Only a paused job can start fresh.")
+        _update_job(jid, wait_reason="")
+        c.fresh = True
+        c.pause = False
+        c.cont.set()
     elif action in ("resume", "continue"):
         if alive and j["state"] == "paused":
             _update_job(jid, wait_reason="")
@@ -1590,6 +1755,33 @@ def ctl_job(jid, action):
         raise ValueError("unknown action")
     touch()
     return {"ok": True}
+
+
+def try_check(folder, cmd):
+    """The Start a job form's Try the check now: run the check once in the folder and say what it gives, before any job exists."""
+    folder = os.path.realpath(os.path.expanduser(str(folder or "")))
+    if not os.path.isdir(folder):
+        raise ValueError("Choose the folder first.")
+    if not str(cmd or "").strip():
+        raise ValueError("Type the command first.")
+    return _run_check("", str(cmd).strip(), folder)
+
+
+def chat_about(jid):
+    """Chat about this job: a new chat in the job's folder that already knows its goal, rounds and outcome."""
+    t = get_task(jid)
+    if not _is_job(t):
+        raise ValueError("no such job")
+    j = t["job"]
+    rounds = ["Round %d: %s %s" % (r["n"], r.get("note") or "", ("(check: %s)" % r["summary"]) if r.get("summary") else "")
+              for r in j.get("results", []) if r.get("n", 0) > 0][-12:]
+    where = "a copy of the folder (not applied yet)" if j.get("copy") and j.get("copy_state") not in ("applied", "discarded") else "the folder"
+    note = ("This chat is about the background job \"%s\". Goal: %s. Check: %s. State: %s%s. Its changes are in %s. %s" % (
+        t["title"], j["goal"], j.get("check") or "the model's own judgement", j["state"],
+        (" (" + j["stop_reason"] + ")") if j.get("stop_reason") else "", where, " ".join(rounds))).strip()
+    c = create(j.get("origin") or t["cwd"], model=t.get("model", ""))
+    _update_meta(c["id"], title=_short("About: " + t["title"], 60), pending_notes=[note])
+    return get_task(c["id"])
 
 
 def job_changes(jid):
@@ -1636,3 +1828,21 @@ def job_discard(jid):
     workcopy.remove(_copy_root(jid))
     _update_job(jid, copy_state="discarded")
     return {"ok": True}
+
+
+def pending_questions():
+    """Every question a chat or job is waiting on you to answer, across all of them: for the command line (cli.py `pending`)."""
+    out = []
+    for sid, s in list(_sessions.items()):
+        if not s.alive():
+            continue
+        for qid, rec in list(s.pending.items()):
+            try:
+                info = json.loads(rec.get("title") or "")
+            except ValueError:
+                info = None
+            t = s.task
+            out.append({"task": sid, "kind": t.get("kind", "chat"), "task_title": t.get("title", ""), "parent": t.get("parent", ""),
+                        "id": qid, "method": rec.get("method", ""), "title": rec.get("title", ""), "message": rec.get("message", ""),
+                        "info": info if isinstance(info, dict) else None, "options": list(rec.get("options") or [])})
+    return out

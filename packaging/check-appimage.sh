@@ -32,7 +32,7 @@ for _ in $(seq 1 90); do
 done
 curl -fs "http://127.0.0.1:$PORT/ui/info" >/dev/null || fail "no answer on port $PORT after 90 s"
 
-ver="$(curl -fs -X POST "http://127.0.0.1:$PORT/ui/ping" | python3 -c 'import json,sys; print(json.load(sys.stdin)["zest"])')"
+ver="$(curl -fs -X POST "http://127.0.0.1:$PORT/ui/ping" | python3 -c 'import json,sys; print(json.load(sys.stdin)["shoggoth"])')"
 [ "$ver" = "$WANT" ] || fail "it says it is $ver, the file says $WANT"
 echo "ok: version $ver"
 

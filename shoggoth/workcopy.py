@@ -178,12 +178,22 @@ def apply(root, src, only=None):
     """Copy the copy's changes into `src`. A file whose original changed since the copy was made is skipped and reported."""
     work = os.path.join(root, "work")
     m = _manifest(root)
+    real_src = os.path.realpath(src)
     applied, conflicts = [], []
     for c in changes(root):
         rel = c["path"]
         if only is not None and rel not in only:
             continue
         target = os.path.join(src, rel)
+        # Never write or delete through a link, and never outside the folder: compare real paths as paths, not as text
+        # (a text prefix check lets /home/a/proj-other pass for /home/a/proj).
+        if os.path.islink(target):
+            conflicts.append({"path": rel, "reason": "In your folder this is a link to somewhere else, so it was left alone."})
+            continue
+        parent = os.path.realpath(os.path.dirname(target))
+        if os.path.commonpath([parent, real_src]) != real_src:
+            conflicts.append({"path": rel, "reason": "That path leaves your folder."})
+            continue
         exists = os.path.exists(target) and not os.path.islink(target)
         if c["status"] == "A":
             if exists and _sig(target, os.stat(target)) != _sig(os.path.join(work, rel), os.stat(os.path.join(work, rel))):
@@ -193,9 +203,6 @@ def apply(root, src, only=None):
             if not exists or _sig(target, os.stat(target)) != m.get(rel):
                 conflicts.append({"path": rel, "reason": "You changed this file in your folder after the copy was made."})
                 continue
-        if not os.path.realpath(os.path.dirname(target)).startswith(os.path.realpath(src)):
-            conflicts.append({"path": rel, "reason": "That path leaves your folder."})
-            continue
         if c["status"] == "D":
             os.remove(target)
             m.pop(rel, None)

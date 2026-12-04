@@ -2,12 +2,15 @@
 
 The web page can change settings, start engines and run commands in a folder, so "it is on 127.0.0.1" is not enough: another user on the
 same machine, or any program, can reach it. Shoggoth keeps a secret in its config folder (readable only by you). The window Shoggoth opens
-carries a one-time code in its address; the server swaps it for a cookie (HttpOnly, SameSite=Strict, kept for a year so a bookmark keeps
-working) and every request after that must carry the cookie. A script can send the secret as `Authorization: Bearer <secret>` instead.
+carries a one-time code in its address; the server swaps it for a session cookie (HttpOnly, SameSite=Strict, kept for a year so a bookmark
+keeps working) and every request after that must carry the cookie. The cookie holds a random session id, never the secret itself, so a
+stolen cookie cannot be used as the secret. A script can send the secret as `Authorization: Bearer <secret>` instead.
+The agent's web search and page reading get a separate, weaker key (search_token) that is good for nothing but the few /ui routes the agent calls (SEARCH_TOKEN_ROUTES in server.py).
 Set SHOGGOTH_AUTH=off to switch this off (tests, a machine only you use and trust). Standard library only.
 """
 import hmac
 import http.cookies
+import json
 import os
 import secrets
 import threading
@@ -17,7 +20,11 @@ import store
 
 CODE_SECONDS = 120
 _codes = {}
+YEAR = 31536000
+MAX_SESSIONS = 20
 _lock = threading.Lock()
+_sessions = None          # session id -> expiry time; loaded from the file on first use
+_search_key = secrets.token_urlsafe(32)      # new every start and only in memory: the agent's shell may read it, so it opens one door only
 
 
 def enabled():
@@ -50,7 +57,7 @@ def token():
 
 
 def cookie_name(port):
-    return "zest_ui_%d" % int(port)           # cookies ignore the port, so two Shoggoths on one computer must not share a name
+    return "shoggoth_ui_%d" % int(port)           # cookies ignore the port, so two Shoggoths on one computer must not share a name
 
 
 def new_code():
@@ -70,24 +77,94 @@ def redeem(code):
     return t > time.time()
 
 
+def search_token():
+    """The key the agent gets for web search. It is accepted by search_allowed() and nowhere else."""
+    return _search_key
+
+
+def _bearer(authorization):
+    auth = str(authorization or "")
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else None
+
+
+def search_allowed(authorization):
+    """Is this the agent's search key? Only the agent's own routes ask (SEARCH_TOKEN_ROUTES in server.py); allowed() never accepts it."""
+    got = _bearer(authorization)
+    return enabled() and got is not None and hmac.compare_digest(got, _search_key)
+
+
+def _sessions_path():
+    return os.path.join(store.config_dir(), "ui-sessions")
+
+
+def _load_sessions():
+    global _sessions
+    if _sessions is None:
+        try:
+            with open(_sessions_path()) as f:
+                _sessions = {str(k): float(v) for k, v in json.load(f).items()}
+        except (OSError, ValueError, AttributeError):
+            _sessions = {}
+    return _sessions
+
+
+def _save_sessions():
+    os.makedirs(store.config_dir(), mode=0o700, exist_ok=True)
+    fd = os.open(_sessions_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(_sessions, f)
+
+
+def new_session():
+    """A random id for the cookie. At most MAX_SESSIONS are kept (the oldest go first) and each ends after a year."""
+    now = time.time()
+    sid = secrets.token_urlsafe(32)
+    with _lock:
+        s = _load_sessions()
+        for k in [k for k, t in s.items() if t < now]:
+            del s[k]
+        s[sid] = now + YEAR
+        for k in sorted(s, key=s.get)[:-MAX_SESSIONS]:
+            del s[k]
+        try:
+            _save_sessions()
+        except OSError:
+            pass                 # still works until the next restart
+    return sid
+
+
+def _session_ok(sid):
+    with _lock:
+        t = _load_sessions().get(sid, 0)
+    return t > time.time()
+
+
 def allowed(port, cookie_header, authorization):
-    """Does this request carry the secret, as the cookie or as a bearer token?"""
+    """Does this request carry the secret as a bearer token, or a session cookie we gave out?"""
     if not enabled():
         return True
-    want = token()
-    auth = str(authorization or "")
-    if auth.lower().startswith("bearer ") and hmac.compare_digest(auth[7:].strip(), want):
+    got = _bearer(authorization)
+    if got is not None and hmac.compare_digest(got, token()):
         return True
     try:
         jar = http.cookies.SimpleCookie(cookie_header or "")
     except http.cookies.CookieError:
         return False
-    got = jar.get(cookie_name(port))
-    return bool(got) and hmac.compare_digest(got.value, want)
+    c = jar.get(cookie_name(port))
+    return bool(c) and (_session_ok(c.value) or hmac.compare_digest(c.value, token()))   # the second is the old cookie: see old_cookie()
+
+
+def old_cookie(port, cookie_header):
+    """True when the cookie is the secret itself, as versions before this one set. The server swaps it for a session cookie."""
+    try:
+        c = http.cookies.SimpleCookie(cookie_header or "").get(cookie_name(port))
+    except http.cookies.CookieError:
+        return False
+    return bool(c) and hmac.compare_digest(c.value, token())
 
 
 def set_cookie(port):
-    return "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000" % (cookie_name(port), token())
+    return "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (cookie_name(port), new_session(), YEAR)
 
 
 LOCKED_PAGE = b"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

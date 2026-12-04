@@ -1,16 +1,18 @@
-# A definition is data: it names an engine and says how to recognise it. It can start, install or run nothing, and engines.py refuses any key outside its schema.
+# An engine Shoggoth knows by name: what it is, how the scan recognises it (detect) and how to talk to it (endpoint). With no run: section it runs nothing.
 id: maya
 name: Maya
 category: specialized
 summary: Runs very large models on home hardware.
-url: http://127.0.0.1:8080
-ports: [8080]
-match: [maya, maya.sh]
-identify:
-  - {path: /api/tags, json: "$.models[*].maya"}
-formats:
-  - {api: openai-completions}
-loads: router
-key: optional
 docs: https://github.com/mw00/project-maya
-hint: "Maya's usual address is 127.0.0.1:8080. Use its API key if you set one for other devices."
+detect:
+  ports: [8080]
+  match: [maya, maya.sh]
+  identify:
+    - {path: /api/tags, json: "$.models[*].maya"}
+endpoint:
+  url: http://127.0.0.1:8080
+  apis:
+    - {api: openai-completions}
+  loads: router
+  key: optional
+  hint: "Maya's usual address is 127.0.0.1:8080. Use its API key if you set one for other devices."

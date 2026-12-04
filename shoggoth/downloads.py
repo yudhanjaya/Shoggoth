@@ -81,7 +81,7 @@ def listing(entries=None):
     owned = own_dirs()
     out, got = [], set()
     for e in entries:
-        if e.get("provider") != "llamacpp" or not e.get("ref"):
+        if e.get("engine") != "llamacpp" or not e.get("ref"):
             continue
         it = _rec_for(e, wanted)
         if it:
@@ -271,7 +271,8 @@ def _args_dict(text):
 
 
 def options(name):
-    """{recipe, effective, saved, resolved_ctx_size} for the options dialog."""
+    """{recipe, effective, saved, defaults, resolved_ctx_size} for the options dialog. `defaults` is what each field falls back to
+    when nothing is saved for this model; the dialog shows it as "Use the server default (…)"."""
     sec = llamacpp.read_presets().get(name) or {}
     star = llamacpp.read_presets().get("*") or {}
     try:
@@ -285,7 +286,7 @@ def options(name):
     args = _args_text(sec)
     saved = {k: v for k, v in (("ctx_size", ctx or None), ("llamacpp_args", args or None)) if v}
     return {"recipe": "llamacpp", "model_name": name, "saved": saved, "effective": {"ctx_size": ctx or dflt, "llamacpp_args": args},
-            "resolved_ctx_size": ctx or dflt}
+            "defaults": {"ctx_size": dflt, "llamacpp_args": ""}, "resolved_ctx_size": ctx or dflt}
 
 
 def set_options(name, body):

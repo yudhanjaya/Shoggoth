@@ -1,0 +1,55 @@
+{
+ "responseHeader": {
+  "status": 0,
+  "QTime": 82,
+  "params": {
+   "query": "((text:large OR text:large OR text__reviews:large)(text:language OR text:language OR text__reviews:language)(text:model OR text:model OR text__reviews:model)(text:quantization OR text:quantization OR text__reviews:quantization)) OR (text:&quot;large language model quantization&quot; OR text:&quot;large language model quantization&quot; OR text__reviews:&quot;large language model quantization&quot;)",
+   "qin": "large language model quantization",
+   "fields": "identifier,title,creator,year,description",
+   "wt": "json",
+   "rows": 5,
+   "start": 0
+  }
+ },
+ "response": {
+  "numFound": 282,
+  "start": 0,
+  "docs": [
+   {
+    "creator": "QwenLM",
+    "description": "The official repo of Qwen (\u901a\u4e49\u5343\u95ee) chat & pretrained large language model proposed by Alibaba Cloud. \u4e2d\u6587 &nbsp \uff5c &nbspEnglish&nbsp \uff5c &nbsp \u65e5\u672c\u8a9e \ud83e\udd17 Hugging Face &nbsp&nbsp | &nbsp&nbsp\ud83e\udd16 ModelScope &nbsp&nbsp | &nbsp&nbsp \ud83d\udcd1 Paper &nbsp&nbsp \uff5c &nbsp&nbsp\ud83d\udda5\ufe0f Demo WeChat (\u5fae\u4fe1) &nbsp&nbsp \uff5c &nbsp&nbsp DingTalk (\u9489\u9489) &nbsp&nbsp | &nbsp&nbsp Discord &nbsp&nbsp | | Qwen-Chat | Qwen-Chat (Int4) | Qwen ||----|:---------------------------------------------------------------------------------------------------------",
+    "identifier": "github.com-QwenLM-Qwen_-_2023-09-27_03-06-28",
+    "title": "github.com-QwenLM-Qwen_-_2023-09-27_03-06-28",
+    "year": 2023
+   },
+   {
+    "creator": "mlc-ai",
+    "description": "Enable everyone to develop, optimize and deploy AI models natively on everyone's devices. MLC LLM | Project Page | Blog | WebLLM | WebStableDiffusion | Discord MLC LLM is a universal solution that allows any language models to be deployed natively on a diverse set of hardware backends and native applications, plus a productive framework for everyone to further optimize model performance for their own use cases. Our mission is to enable everyone to develop, optimize and deploy AI models natively ",
+    "identifier": "github.com-mlc-ai-mlc-llm_-_2023-05-25_10-27-12",
+    "title": "github.com-mlc-ai-mlc-llm_-_2023-05-25_10-27-12",
+    "year": 2023
+   },
+   {
+    "creator": "mlc-ai",
+    "description": "Enable everyone to develop, optimize and deploy AI models natively on everyone's devices. MLC LLM | Project Page | Blog | WebLLM | WebStableDiffusion | Discord MLC LLM is a universal solution that allows any language models to be deployed natively on a diverse set of hardware backends and native applications, plus a productive framework for everyone to further optimize model performance for their own use cases. Our mission is to enable everyone to develop, optimize and deploy AI models natively ",
+    "identifier": "github.com-mlc-ai-mlc-llm_-_2023-06-07_06-18-37",
+    "title": "github.com-mlc-ai-mlc-llm_-_2023-06-07_06-18-37",
+    "year": 2023
+   },
+   {
+    "creator": "haotian-liu",
+    "description": "[NeurIPS 2023 Oral] Visual Instruction Tuning: LLaVA (Large Language-and-Vision Assistant) built towards multimodal GPT-4 level capabilities. \ud83c\udf0b LLaVA: Large Language and Vision Assistant Visual instruction tuning towards large language and vision models with GPT-4 level capabilities. [[Project Page](https://llava-vl.github.io/)] [[Demo](https://llava.hliu.cc/)] [[Data](https://github.com/haotian-liu/LLaVA/blob/main/docs/Data.md)] [[Model Zoo](https://github.com/haotian-liu/LLaVA/blob/main/docs/M",
+    "identifier": "github.com-haotian-liu-LLaVA_-_2023-10-12_00-04-42",
+    "title": "github.com-haotian-liu-LLaVA_-_2023-10-12_00-04-42",
+    "year": 2023
+   },
+   {
+    "creator": "songrotek",
+    "description": "Download the bundle songrotek-Deep-Learning-Papers-Reading-Roadmap_-_2017-05-26_16-26-06.bundle and run: git clone songrotek-Deep-Learning-Papers-Reading-Roadmap_-_2017-05-26_16-26-06.bundle -b master Deep Learning papers reading roadmap for anyone who are eager to learn this amazing tech! Deep Learning Papers Reading Roadmap If you are a newcomer to the Deep Learning area, the first question you may have is \"Which paper should I start reading from?\" Here is a reading roadmap of Deep Learning pa",
+    "identifier": "github.com-songrotek-Deep-Learning-Papers-Reading-Roadmap_-_2017-05-26_16-26-06",
+    "title": "github.com-songrotek-Deep-Learning-Papers-Reading-Roadmap_-_2017-05-26_16-26-06",
+    "year": 2017
+   }
+  ]
+ }
+}

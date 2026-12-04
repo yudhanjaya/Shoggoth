@@ -11,19 +11,20 @@ AIT_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appima
 AIT_SHA="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"   # a numbered release: "continuous" is rebuilt and breaks the pin
 
 # llama.cpp's official processor-only build (MIT), so Shoggoth runs models offline on first run. Shoggoth downloads the build for the
-# graphics card itself (llamacpp.py). The checksum is the `digest` GitHub publishes for the asset. The ubuntu builds need glibc 2.38
-# (Ubuntu 24.04, Debian 13, Fedora 39 or Linux Mint 22 and newer). To bundle a newer one, change these two lines.
-LLAMA_TAG="b12375"
+# graphics card itself (llamacpp.py). The checksum is the `digest` GitHub publishes for the asset. b12977's ubuntu build needs glibc 2.34
+# (found with objdump -T), the same as llamacpp.NEEDS_GLIBC. Check a newer one the same way before bundling it, and change these two lines.
+# b12977 knows the qwen4exp (Qwen4-35B-A3B) and inkling2_loop (Inkling-2-Mini) architectures; b12814 did not know Qwen4-35B-A3B.
+LLAMA_TAG="b12977"
 LLAMA_URL="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-ubuntu-x64.tar.gz"
-LLAMA_SHA="89fdf5a4066170fa408a5ebe1510b50bd8a5bab750e49ae531bb1d4cdbae65e3"
+LLAMA_SHA="59087e9af2e630a53bc41949c297b69a34d8c2b5aa6b60e1aa1fe11804d0a76b"
 
 # Cowork: Pi, the coding agent (MIT), run by a Node.js it ships with. Pi needs Node 22.19 or newer. npm checks these by
 # their published sha512 integrity; Node by the checksum nodejs.org publishes.
-NODE_VER="22.23.4"
+NODE_VER="22.23.5"
 NODE_URL="https://nodejs.org/dist/v${NODE_VER}/node-v${NODE_VER}-linux-x64.tar.xz"
-NODE_SHA="1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce"
-PI_URL="https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.4.0.tgz"
-PI_INT="sha512-Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg=="
+NODE_SHA="cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
+PI_URL="https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.6.1.tgz"
+PI_INT="sha512-+VSb95N4PB+G7TLceg7wkbJT31BEeIBnUT9500g9a1rOsCx78CUw1YFGtLcRhS6jj8pdfm0fFwrakrMLu6lVAQ=="
 JITI_URL="https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz"       # Pi loads extensions (Shoggoth's approval gate) with it
 JITI_INT="sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ=="
 
@@ -64,8 +65,9 @@ find "$APPDIR" -name __pycache__ -prune -exec rm -rf {} +
 ./packaging/fetch-vendor.sh
 cp shoggoth/*.py shoggoth/index.html shoggoth/docs.md "$APPDIR/usr/share/shoggoth/"
 cp shoggoth/pi/* "$APPDIR/usr/share/shoggoth/pi/"
-cp -r shoggoth/skills shoggoth/vendor shoggoth/_vendor shoggoth/providers shoggoth/recommendations shoggoth/engines.d "$APPDIR/usr/share/shoggoth/"
-mkdir -p "$APPDIR/usr/share/shoggoth/fonts" && cp docs/plans/assets/fonts/OFL-*.txt "$APPDIR/usr/share/shoggoth/fonts/"   # the fonts embedded in index.html
+cp -r shoggoth/skills shoggoth/vendor shoggoth/_vendor shoggoth/recommendations shoggoth/engines.d "$APPDIR/usr/share/shoggoth/"
+mkdir -p "$APPDIR/usr/share/shoggoth/fonts" && cp packaging/fonts/OFL-*.txt "$APPDIR/usr/share/shoggoth/fonts/"   # the fonts embedded in index.html
+find "$APPDIR/usr/share/shoggoth" -name __pycache__ -prune -exec rm -rf {} +     # engines.d holds code too (llamacpp.py): ship no stale bytecode
 # the sandboxed catalog test runs as another user: everything we ship must be world-readable
 chmod -R a+rX "$APPDIR/usr/share/shoggoth"
 
@@ -86,12 +88,15 @@ cp packaging/io.github.yudhanjaya.Shoggoth.appdata.xml "$APPDIR/usr/share/metain
 
 # Smoke test what is bundled before packaging.
 "$APPDIR/usr/llamacpp/$LLAMA_TAG/cpu/llama-server" --version
+"$APPDIR/usr/python/bin/python3" -I -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE t USING fts5(x)')"   # search needs FTS5
 "$APPDIR/usr/python/bin/python3" -I "$APPDIR/usr/share/shoggoth/server.py" --version
+"$APPDIR/usr/python/bin/python3" -I "$APPDIR/usr/share/shoggoth/server.py" help >/dev/null   # the command line (cli.py) is in the image
 "$APPDIR/usr/node/bin/node" "$APPDIR/usr/pi/dist/bundle/cli.js" --version
 
 FILE="$OUT/Shoggoth-$VERSION-x86_64.AppImage"
 ARCH=x86_64 "$CACHE/appimagetool" --appimage-extract-and-run --comp zstd \
   -u "gh-releases-zsync|yudhanjaya|Shoggoth|latest|Shoggoth-*x86_64.AppImage.zsync" "$APPDIR" "$FILE"
 chmod +x "$FILE"
+[ -f "$(basename "$FILE").zsync" ] && mv -f "$(basename "$FILE").zsync" "$OUT/"      # appimagetool writes it where it runs; the release takes it from dist
 ( cd "$OUT" && sha256sum "$(basename "$FILE")" > "$(basename "$FILE").sha256" )
 echo "Built $FILE"

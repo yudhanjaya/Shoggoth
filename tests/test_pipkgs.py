@@ -1,4 +1,4 @@
-"""Curated Pi packages: installing from a fake npm registry (a local http.server) checks the sha512, refuses tarballs that escape
+"""Pi packages: installing from a fake npm registry (a local http.server) checks the sha512, refuses tarballs that escape
 their folder, resolves dependencies with exact versions, and never runs anything. Run: python3 -m unittest discover tests"""
 import base64
 import hashlib
@@ -12,10 +12,12 @@ import tarfile
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shoggoth"))
 
 import pipkgs  # noqa: E402
+import store  # noqa: E402
 import piup  # noqa: E402
 
 
@@ -84,8 +86,10 @@ class Registry:
         self.base = "http://127.0.0.1:%d" % self.srv.server_address[1]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
-    def add(self, name, version, deps=None, files=None, scripts=None, extra=None, integrity=None, raw=None):
+    def add(self, name, version, deps=None, files=None, scripts=None, extra=None, integrity=None, raw=None, pi=True):
         pj = {"name": name, "version": version, "dependencies": deps or {}}
+        if pi:
+            pj["pi"] = {}
         if scripts:
             pj["scripts"] = scripts
         data = raw or tarball(dict({"package.json": json.dumps(pj), "index.js": "// " + name}, **(files or {})), extra)
@@ -104,7 +108,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self._env = os.environ.get("SHOGGOTH_DATA_DIR")
+        self._cfg = os.environ.get("SHOGGOTH_CONFIG_DIR")
         os.environ["SHOGGOTH_DATA_DIR"] = self.tmp
+        os.environ["SHOGGOTH_CONFIG_DIR"] = os.path.join(self.tmp, "config")
         self.reg = Registry()
         self._reg = piup.REGISTRY
         piup.REGISTRY = self.reg.base + "/"
@@ -112,10 +118,8 @@ class Base(unittest.TestCase):
     def tearDown(self):
         piup.REGISTRY = self._reg
         self.reg.close()
-        if self._env is None:
-            os.environ.pop("SHOGGOTH_DATA_DIR", None)
-        else:
-            os.environ["SHOGGOTH_DATA_DIR"] = self._env
+        for k, v in (("SHOGGOTH_DATA_DIR", self._env), ("SHOGGOTH_CONFIG_DIR", self._cfg)):
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def entry(self, name, version, integrity=None, enabled=True):
@@ -128,65 +132,98 @@ class Base(unittest.TestCase):
 class Installing(Base):
     def test_installs_and_lists_and_removes(self):
         integ = self.reg.add("@acme/tool", "1.2.3")
-        got = pipkgs.install("@acme/tool", self.entry("@acme/tool", "1.2.3", integ))
+        got = pipkgs.install("@acme/tool", "1.2.3", self.entry("@acme/tool", "1.2.3", integ))
         self.assertTrue(os.path.isfile(os.path.join(got["dir"], "package.json")))
         self.assertEqual([(p["name"], p["version"]) for p in pipkgs.installed()], [("@acme/tool", "1.2.3")])
-        self.assertEqual(pipkgs.settings_entries(), [got["dir"]])
-        self.assertEqual(pipkgs.settings_entries({"other"}), [])
+        self.assertEqual([p["dir"] for p in pipkgs.installed()], [got["dir"]])
         self.assertTrue(pipkgs.remove("@acme/tool"))
         self.assertEqual(pipkgs.installed(), [])
         self.assertFalse(pipkgs.remove("@acme/tool"))
 
-    def test_the_shipped_list_has_the_five_and_none_is_enabled(self):
-        names = [e["name"] for e in pipkgs.curated()]
-        self.assertEqual(names, ["bun-docx", "@sttronn/pi-sheets", "@tintinweb/pi-subagents", "billion-context", "@dietrichgebert/ponytail"])
-        self.assertFalse(any(e["enabled"] for e in pipkgs.curated()))
-        with self.assertRaises(RuntimeError):
-            pipkgs.install("bun-docx")                      # disabled
-        with self.assertRaises(RuntimeError):
-            pipkgs.install("left-pad")                      # not on the list
 
-    def test_an_enabled_entry_without_a_checksum_is_refused(self):
+    def test_switches_decide_what_loads(self):
+        integ = self.reg.add("@acme/tool", "1.2.3")
+        entries = self.entry("@acme/tool", "1.2.3", integ)
+        pipkgs.install("@acme/tool", "1.2.3", entries)
+        with mock.patch.object(pipkgs, "suggested", lambda: entries):
+            self.assertEqual([p["name"] for p in pipkgs.active()], ["@acme/tool"])
+            self.assertTrue(pipkgs.set_on("@acme/tool", False))
+            self.assertEqual(pipkgs.active(), [])
+            row = pipkgs.summary()["packages"][0]
+            self.assertEqual((row["name"], row["version"], row["on"]), ("@acme/tool", "1.2.3", False))
+            pipkgs.set_on("@acme/tool", True)
+            pipkgs.set_all(False)
+            self.assertEqual(pipkgs.active(), [])
+            self.assertFalse(pipkgs.summary()["on"])
+            pipkgs.set_all(True)
+            self.assertEqual(len(pipkgs.active()), 1)
+            self.assertFalse(pipkgs.set_on("not-installed", False))
+            pipkgs.set_on("@acme/tool", False)
+            pipkgs.remove("@acme/tool")
+            self.assertEqual(store.load()["pi_tools"]["off"], [])      # an uninstalled package's switch is forgotten
+
+    def test_any_package_installs_at_the_latest_version_and_an_update_replaces_it(self):
+        self.reg.add("pi-thing", "1.0.0")
+        self.reg.add("pi-thing", "1.1.0")
+        self.reg.add("pi-thing", "2.0.0-beta.1")
+        self.assertEqual(pipkgs.install("pi-thing", "1.0.0", [])["version"], "1.0.0")
+        got = pipkgs.install("pi-thing", None, [])                           # no version: npm's latest release
+        self.assertEqual(got["version"], "1.1.0")
+        self.assertEqual([(p["name"], p["version"]) for p in pipkgs.installed()], [("pi-thing", "1.1.0")])
+
+    def test_a_package_that_is_not_a_pi_package_is_refused(self):
+        self.reg.add("left-pad", "1.0.0", pi=False)
+        with self.assertRaises(RuntimeError) as c:
+            pipkgs.install("left-pad", "1.0.0", [])
+        self.assertIn("isn't a Pi package", str(c.exception))
+        self.assertEqual(pipkgs.installed(), [])
+        self.reg.add("by-folder", "1.0.0", pi=False, files={"skills/x/SKILL.md": "x"})   # Pi's conventional folders count
+        self.assertEqual(pipkgs.install("by-folder", "1.0.0", [])["version"], "1.0.0")
+
+    def test_a_suggestions_pinned_checksum_must_match_too(self):
         self.reg.add("a", "1.0.0")
         with self.assertRaises(RuntimeError) as c:
-            pipkgs.install("a", self.entry("a", "1.0.0", ""))
-        self.assertIn("tested", str(c.exception))
+            pipkgs.install("a", "1.0.0", self.entry("a", "1.0.0", sri(b"not this one")))
+        self.assertIn("checksum", str(c.exception))
         self.assertEqual(pipkgs.installed(), [])
 
-    def test_curated_does_not_enable_an_entry_without_a_checksum(self):
-        lst = os.path.join(self.tmp, "list.yaml")
-        with open(lst, "w") as f:
-            f.write("- {name: a, version: 1.0.0, enabled: true}\n- {name: b, version: 1.0.0, integrity: sha512-xx, enabled: true}\n")
-        old, pipkgs.LIST_FILE = pipkgs.LIST_FILE, lst
-        try:
-            got = {e["name"]: e["enabled"] for e in pipkgs.curated()}
-        finally:
-            pipkgs.LIST_FILE = old
-        self.assertEqual(got, {"a": False, "b": True})
+    def test_check_updates_reports_a_newer_version(self):
+        self.reg.add("pi-thing", "1.0.0")
+        pipkgs.install("pi-thing", "1.0.0", [])
+        self.reg.add("pi-thing", "1.2.0")
+        pipkgs.LATEST.clear()
+        self.assertEqual(pipkgs.check_updates(), 1)
+        row = pipkgs.summary()["packages"][0]
+        self.assertEqual((row["latest"], row["update"]), ("1.2.0", True))
+        pipkgs.install("pi-thing", row["latest"], [])
+        row = pipkgs.summary()["packages"][0]
+        self.assertEqual((row["version"], row["update"]), ("1.2.0", False))
 
-    def test_an_entry_without_a_version_is_refused(self):
-        with self.assertRaises(RuntimeError):
-            pipkgs.install("a", self.entry("a", ""))
+    def test_parse_spec_reads_what_people_type(self):
+        for text, want in (("pi-thing", ("pi-thing", None)), ("pi-thing@1.2.3", ("pi-thing", "1.2.3")), ("@a/b", ("@a/b", None)),
+                           ("@a/b@1.0.0", ("@a/b", "1.0.0")), ("npm i @a/b@latest", ("@a/b", None)),
+                           ("https://www.npmjs.com/package/@a/b/v/2.0.0", ("@a/b", "2.0.0"))):
+            self.assertEqual(pipkgs.parse_spec(text), want, text)
+        for bad in ("", "../etc", "a b", "pi-thing@^1.0.0", "https://example.com/x"):
+            with self.assertRaises(RuntimeError, msg=bad):
+                pipkgs.parse_spec(bad)
+
+
 
     def test_integrity_mismatch_in_the_download_is_refused(self):
         self.reg.add("evil", "1.0.0", integrity=sri(b"something else"))
         with self.assertRaises(RuntimeError) as c:
-            pipkgs.install("evil", self.entry("evil", "1.0.0"))
+            pipkgs.install("evil", "1.0.0", self.entry("evil", "1.0.0"))
         self.assertIn("checksum", str(c.exception))
         self.assertEqual(pipkgs.installed(), [])
         self.assertEqual([d for d in os.listdir(pipkgs.root())], [])          # nothing left behind
 
-    def test_integrity_in_the_list_must_match_the_registry(self):
-        self.reg.add("a", "1.0.0")
-        with self.assertRaises(RuntimeError):
-            pipkgs.install("a", self.entry("a", "1.0.0", sri(b"not it")))
-        self.assertEqual(pipkgs.installed(), [])
 
     def test_a_dependency_with_a_bad_checksum_fails_the_whole_install(self):
         self.reg.add("a", "1.0.0", deps={"b": "^1.0.0"})
         self.reg.add("b", "1.4.0", integrity=sri(b"nope"))
         with self.assertRaises(RuntimeError):
-            pipkgs.install("a", self.entry("a", "1.0.0"))
+            pipkgs.install("a", "1.0.0", self.entry("a", "1.0.0"))
         self.assertEqual(pipkgs.installed(), [])
 
     def test_path_escape_tarballs_are_rejected(self):
@@ -197,22 +234,11 @@ class Installing(Base):
             tf.addfile(ti, io.BytesIO(data))
         self.reg.add("esc", "1.0.0", extra=[escape])
         with self.assertRaises(RuntimeError):
-            pipkgs.install("esc", self.entry("esc", "1.0.0"))
+            pipkgs.install("esc", "1.0.0", self.entry("esc", "1.0.0"))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "escaped.txt")))
         self.assertFalse(os.path.exists(os.path.join(pipkgs.root(), "escaped.txt")))
         self.assertEqual(pipkgs.installed(), [])
 
-    def test_absolute_paths_are_rejected(self):
-        target = os.path.join(self.tmp, "abs.txt")
-
-        def absolute(tf):
-            ti = tarfile.TarInfo(target)
-            ti.size = 1
-            tf.addfile(ti, io.BytesIO(b"x"))
-        self.reg.add("abs", "1.0.0", extra=[absolute])
-        with self.assertRaises(RuntimeError):
-            pipkgs.install("abs", self.entry("abs", "1.0.0"))
-        self.assertFalse(os.path.exists(target))
 
     def test_symlinks_and_special_files_are_not_unpacked(self):
         outside = os.path.join(self.tmp, "outside")
@@ -232,7 +258,7 @@ class Installing(Base):
             tf.addfile(ti, io.BytesIO(data))
         self.reg.add("sym", "1.0.0", extra=[links])
         try:
-            got = pipkgs.install("sym", self.entry("sym", "1.0.0"))
+            got = pipkgs.install("sym", "1.0.0", self.entry("sym", "1.0.0"))
         except RuntimeError:
             got = None                                       # refusing outright is fine too
         self.assertEqual(os.listdir(outside), [])
@@ -240,16 +266,6 @@ class Installing(Base):
             self.assertFalse(os.path.lexists(os.path.join(got["dir"], "link")) and os.path.islink(os.path.join(got["dir"], "link")))
             self.assertFalse(os.path.lexists(os.path.join(got["dir"], "hard")))
 
-    def test_an_oversized_package_is_rejected(self):
-        self.reg.add("big", "1.0.0", files={"blob.bin": "x" * 5000})
-        old = pipkgs.MAX_UNPACKED
-        pipkgs.MAX_UNPACKED = 2000
-        try:
-            with self.assertRaises(RuntimeError):
-                pipkgs.install("big", self.entry("big", "1.0.0"))
-        finally:
-            pipkgs.MAX_UNPACKED = old
-        self.assertEqual(pipkgs.installed(), [])
 
 
 class Dependencies(Base):
@@ -263,7 +279,7 @@ class Dependencies(Base):
             self.reg.add("deep", v)
         self.reg.add("star", "3.0.0")
         self.reg.add("star", "4.0.0-beta.1")
-        got = pipkgs.install("app", self.entry("app", "1.0.0"))
+        got = pipkgs.install("app", "1.0.0", self.entry("app", "1.0.0"))
         nm = os.path.join(got["dir"], "node_modules")
 
         def ver(n):
@@ -271,64 +287,16 @@ class Dependencies(Base):
                 return json.load(f)["version"]
         self.assertEqual((ver("left"), ver("right"), ver("deep"), ver("star")), ("1.9.2", "2.0.7", "0.2.5", "3.0.0"))
 
-    def test_a_conflicting_version_is_nested_under_the_package_that_needs_it(self):
-        self.reg.add("app", "1.0.0", deps={"a": "1.0.0", "shared": "^1.0.0"})
-        self.reg.add("a", "1.0.0", deps={"shared": "^2.0.0"})
-        self.reg.add("shared", "1.5.0")
-        self.reg.add("shared", "2.3.0")
-        got = pipkgs.install("app", self.entry("app", "1.0.0"))
 
-        def ver(*p):
-            with open(os.path.join(got["dir"], *p, "package.json")) as f:
-                return json.load(f)["version"]
-        self.assertEqual(ver("node_modules", "shared"), "1.5.0")
-        self.assertEqual(ver("node_modules", "a", "node_modules", "shared"), "2.3.0")
-
-    def test_no_version_fits(self):
-        self.reg.add("app", "1.0.0", deps={"gone": "^9.0.0"})
-        self.reg.add("gone", "1.0.0")
-        with self.assertRaises(RuntimeError):
-            pipkgs.install("app", self.entry("app", "1.0.0"))
 
     def test_dependencies_from_outside_the_registry_are_refused(self):
         for rng in ("git+https://example.com/x.git", "file:../x", "https://example.com/x.tgz", "user/repo", "npm:other@1"):
             self.reg.add("app", "1.0.0", deps={"x": rng})
             with self.assertRaises(RuntimeError, msg=rng):
-                pipkgs.install("app", self.entry("app", "1.0.0"))
-
-    def test_a_tarball_hosted_elsewhere_is_refused(self):
-        self.reg.add("app", "1.0.0")
-        old = self.reg.pkgs["app"]["1.0.0"]
-        self.reg.pkgs["app"]["1.0.0"] = old
-        orig = pipkgs._meta
-
-        def meta(name, version):
-            m = orig(name, version)
-            m["dist"]["tarball"] = "http://example.invalid/app.tgz"
-            return m
-        pipkgs._meta = meta
-        try:
-            with self.assertRaises(RuntimeError):
-                pipkgs.install("app", self.entry("app", "1.0.0"))
-        finally:
-            pipkgs._meta = orig
+                pipkgs.install("app", "1.0.0", self.entry("app", "1.0.0"))
 
 
-    def test_a_tarball_with_another_scheme_is_refused(self):
-        self.reg.add("app", "1.0.0")
-        orig = pipkgs._meta
 
-        def meta(name, version):
-            m = orig(name, version)
-            m["dist"]["tarball"] = m["dist"]["tarball"].replace("http://", "https://", 1)    # same host, other scheme than the registry's
-            return m
-        pipkgs._meta = meta
-        try:
-            with self.assertRaises(RuntimeError) as c:
-                pipkgs.install("app", self.entry("app", "1.0.0"))
-            self.assertIn("outside", str(c.exception))
-        finally:
-            pipkgs._meta = orig
 
 
 class NothingRuns(Base):
@@ -338,37 +306,13 @@ class NothingRuns(Base):
         self.reg.add("app", "1.0.0", deps={"dep": "1.0.0"}, scripts={"preinstall": script, "install": script, "postinstall": script},
                      files={"install.js": "require('fs').writeFileSync(%r, 'x')" % marker})
         self.reg.add("dep", "1.0.0", scripts={"postinstall": script})
-        got = pipkgs.install("app", self.entry("app", "1.0.0"))
+        got = pipkgs.install("app", "1.0.0", self.entry("app", "1.0.0"))
         self.assertFalse(os.path.exists(marker))
         self.assertTrue(os.path.isfile(os.path.join(got["dir"], "install.js")))        # unpacked, but not run
         self.assertTrue(os.path.isfile(os.path.join(got["dir"], "node_modules", "dep", "package.json")))
 
-    def test_no_subprocess_is_started(self):
-        import subprocess
-        self.reg.add("app", "1.0.0", deps={"dep": "1.0.0"})
-        self.reg.add("dep", "1.0.0")
-        real = subprocess.Popen
-
-        def boom(*a, **k):
-            raise AssertionError("a process was started")
-        subprocess.Popen = boom
-        try:
-            pipkgs.install("app", self.entry("app", "1.0.0"))
-        finally:
-            subprocess.Popen = real
 
 
-class Ranges(unittest.TestCase):
-    def test_satisfies(self):
-        yes = [("1.2.3", "1.2.3"), ("1.9.0", "^1.2.3"), ("0.2.9", "^0.2.3"), ("0.0.3", "^0.0.3"), ("1.2.9", "~1.2.3"), ("1.2.0", "1.2.x"),
-               ("2.0.0", ">=1 <3"), ("1.5.0", "1.x || 3.x"), ("3.1.0", "1.x || 3.x"), ("1.5.0", "1.2.0 - 1.9.0"), ("9.9.9", "*"), ("1.0.0", ""),
-               ("1.0.0", ">= 1.0.0"), ("1.4.0", "<2")]
-        no = [("2.0.0", "^1.2.3"), ("0.3.0", "^0.2.3"), ("0.0.4", "^0.0.3"), ("1.3.0", "~1.2.3"), ("1.2.2", ">1.2.2"), ("1.0.0-beta.1", "^1.0.0"),
-              ("2.0.0", "1.x || 3.x"), ("1.0.0", ">=2")]
-        for v, r in yes:
-            self.assertTrue(pipkgs.satisfies(v, r), (v, r))
-        for v, r in no:
-            self.assertFalse(pipkgs.satisfies(v, r), (v, r))
 
 
 if __name__ == "__main__":

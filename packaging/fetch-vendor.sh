@@ -3,9 +3,9 @@
 # The AppImage build runs this; from a source checkout, run it once if you want diagrams to render.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VER="12.2.0"
+VER="12.3.0"
 URL="https://registry.npmjs.org/mermaid/-/mermaid-${VER}.tgz"
-INT="sha512-w7nr/SFrLO7BaVTs3dQTvYSV6nYSBj0Yy9DjBhsIJtAcHqRzXSq4Pg32ujHZ/AdWsAMNEvvhbm5dt9E2tOiHzw=="
+INT="sha512-4113TdXeLAsMruJ79OpFL5O8+LTFXhQqZ260rF3tgUmiNAtRm4Uume04I+65PRN6yZ69J4f8rVYWW8zRk65UYw=="
 OUT=shoggoth/vendor
 [ -f "$OUT/mermaid.min.js" ] && [ -f "$OUT/mermaid.version" ] && [ "$(cat "$OUT/mermaid.version")" = "$VER" ] && exit 0
 mkdir -p "$OUT" build/cache

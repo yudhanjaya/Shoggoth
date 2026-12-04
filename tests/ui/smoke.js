@@ -9,7 +9,7 @@ const base = recording ? process.argv[3] : "", token = recording ? process.argv[
 const apiFile = path.join(__dirname, "api.json");
 const api = recording ? {} : JSON.parse(fs.readFileSync(apiFile, "utf8"));
 const problems = [], unknown = new Set();
-const clean = t => t.replace(/\/home\/[^/"]+/g, "/home/user").replace(/\/media\/[^/"]+/g, "/media/user").replace(/\/tmp\/claude-[^"]*?\/scratchpad\/[^/"]*/g, "/home/user/zest");
+const clean = t => t.replace(/\/home\/[^/"]+/g, "/home/user").replace(/\/media\/[^/"]+/g, "/media/user").replace(/\/tmp\/claude-[^"]*?\/scratchpad\/[^/"]*/g, "/home/user/shoggoth");
 
 const vc = new VirtualConsole();
 vc.on("jsdomError", e => problems.push("jsdom: " + (e.detail && e.detail.message || e.message).slice(0, 200)));
@@ -60,6 +60,18 @@ const w = dom.window, wait = ms => new Promise(r => setTimeout(r, ms));
   for (const v of ["backends", "models"]) { w.eval(`show(${JSON.stringify(v)})`); await wait(300); w.document.querySelectorAll(`#v-${v} details`).forEach(d => (d.open = true)); await wait(200); }
   const add = w.document.getElementById("libadd"); if (add) add.click();
   await wait(300);
+  // Advanced > Pi tools: the risk warning, the install box, the global switch, one row per installed package or suggestion, a switch on each installed one, an update button where one is out, and no Tools panel on Skills
+  w.eval('show("pitools")'); await wait(300);
+  {
+    const d = w.document, rows = d.querySelectorAll("#pitools .toolrow").length, sw = d.querySelectorAll("#pitools [data-pton]").length;
+    if (!d.getElementById("ptall")) problems.push("pi tools: no global switch");
+    if (rows !== 4 || sw !== 2) problems.push(`pi tools: ${rows} rows and ${sw} switches, wanted 4 and 2`);
+    if (d.querySelectorAll("#pitools [data-ptremove]").length !== 2 || d.querySelectorAll("#pitools [data-ptinstall]").length !== 3) problems.push("pi tools: wrong install, update or uninstall buttons");
+    if (!d.querySelector("#pitools .ptrisk") || !d.getElementById("ptform")) problems.push("pi tools: no risk warning or no install box");
+    const off = d.querySelector('#pitools [data-pton="example-off"]'); if (!off || off.checked) problems.push("pi tools: a switched-off package shows as on");
+    w.eval('show("skills")'); await wait(300);
+    if (d.getElementById("sktools")) problems.push("skills page still has the Tools panel");
+  }
   // the Hardware bench draws one mainframe per card, for one card and for four
   for (const n of [1, 4]) {
     w.eval(`S.gpus = Array.from({length: ${n}}, (_, i) => ({key: "g" + i, name: "NVIDIA GeForce RTX 4090", mem_total_mb: 24576, mem_used_mb: 9000, util: 40, temp: 55, power: 200, procs: [], models: [{model: "Qwen3.6 35B", mem_mb: 9000}]})); show("hardware"); hwPaint();`);

@@ -1,92 +1,160 @@
 # Architecture
 
-Shoggoth is a single-process Python service (standard library only) that serves one HTML page, supervises inference engines, and hosts an agent runtime. It has no third-party Python dependencies.
+Shoggoth is a single-process Python service. It uses the Python standard library only. The service serves one HTML page, supervises inference engines, and hosts an agent runtime. Shoggoth has no third-party Python dependencies.
+
+The AppImage packages Python, Pi, Node, and a llama.cpp build. The user interface (UI) is one HTML file.
 
 ## Components
 
-```mermaid
-flowchart LR
-    ui["Browser UI<br/>shoggoth/index.html"] --> srv["shoggoth/server.py"]
-    ext["External OpenAI-compatible clients"] --> gw["Gateway :13308<br/>shoggoth/gateway.py"]
-    lan["Other Shoggoths<br/>(paired, HTTPS)"] --> gw
-    srv --> agent["Agent runtime<br/>shoggoth/agent.py"]
-    agent --> pi["Pi (one process per task)"]
-    pi --> proxy["/api/v1 proxy"]
-    srv --> proxy
-    gw --> proxy
-    proxy --> lcpp["llama.cpp router<br/>(started by Shoggoth)"]
-    proxy --> srv2["Servers you connected<br/>Ollama, LM Studio, llama.cpp, ..."]
-    proxy --> cloud["Servers online<br/>you connected"]
-```
+**The page** is a single-page app. It contains **Chat**, **Jobs**, **Models**, **Skills**, **Speech**, **Help**, and **Advanced**. The page keeps only small preferences, such as themes. The page requests other data from the server. The page receives live updates through a server event stream. Several windows, or the CLI, can operate at the same time and stay synchronized.
+
+**The router** maps a selected model to a running engine. The router knows each engine. An engine can be Shoggoth llama.cpp, a connected engine, or a user-managed engine that Shoggoth runs. Before Shoggoth loads a new model on a managed engine, the router makes graphics memory available. The router stops engines that Shoggoth started.
+
+**Pi** is the agent runtime. Shoggoth starts one Pi process for each chat or job. Shoggoth and Pi communicate through JSON on standard input and standard output. Pi selects actions, such as file reads, file edits, and commands. Shoggoth provides the model, the folder, the skills, and the approval gate. The approval gate is a Pi extension. It stops each gated action and shows an **Allow / Don't allow** card to the user. Each chat has an approval mode: **Ask first**, **Edit freely**, **Do everything**, or **Look only**.
+
+Pi streams each step to the page as the step occurs. Pi saves its transcript on disk. When you reopen a chat, the chat can continue from that transcript.
+
+**Chats, jobs, and projects** are entries in a small index on disk. A chat is a conversation with an agent in a folder. A job is long-running work with a user-defined completion check. Shoggoth runs a job in rounds, runs the check, and continues from the result. Jobs let local models do long work without subagents.
+
+For safety, a job usually works on a copy of the folder. The original folder does not change until the user reviews and applies the changes.
+
+**Search** uses one SQLite full-text index. The index contains titles, job goals, and message text. Shoggoth updates the index before each search. The index is one file on disk. You can delete the index at any time. Shoggoth rebuilds the index at the next search.
+
+**The gateway** is a second listener. Its default port is `13308`. The gateway provides OpenAI-compatible API endpoints. Other applications can use Shoggoth models through the gateway. Other paired Shoggoths on the local network can also use the gateway.
+
+**The command line** (`shoggoth status`, `shoggoth chat`, `shoggoth job start`, and other commands) controls a running Shoggoth instance from a terminal. Another agent, such as Claude Code, can use the CLI to give work to a local model.
+
+**Settings and keys** are in `~/.config/shoggoth/`. Chats, jobs, skills, Pi data, and downloaded Shoggoth components are in `~/.local/share/shoggoth/`. Models are in the folder selected by the user. See [PRIVACY.md](PRIVACY.md).
+
+The engine log is the llama.cpp log: `<data>/llamacpp/llama-server.log`.
+
+## Architecture diagram
+
+![Shoggoth architecture: callers, modules inside one process, started processes, and data on disk](architecture.svg)
+
+Model traffic, the amber path, has one route. The page chat, Pi, and other apps send requests through `/api/v1`. The router sends the request to llama.cpp or to a connected server.
+
+## Component responsibilities
 
 | Component | Responsibility |
 | --- | --- |
-| `shoggoth/server.py` | HTTP server, UI authentication, routing, lifecycle (including the idle watchdog). |
-| `shoggoth/index.html` | The entire front end, in one file. Fonts and Mermaid are served from `shoggoth/vendor`. |
-| `shoggoth/gateway.py` | The second listener for external clients (default port 13308), the LAN side when sharing is on, and the request recorder behind the Server page. |
+| `shoggoth/server.py`, `uiauth.py`, `store.py` | HTTP server, routing, lifecycle, idle watchdog, UI access control, and settings file. |
+| `shoggoth/downloads.py` | Model list in the UI, model downloads and deletes, and llama.cpp options for one model. |
+| `shoggoth/index.html` | The complete front end in one file. Fonts and Mermaid are served from `shoggoth/vendor`. |
+| `shoggoth/gateway.py` | Second listener for external clients (default port `13308`), LAN-side listener when sharing is on, and request recording for the Server page. |
 | `shoggoth/agent.py` | Runs Pi and the job loop. See [AGENT-RUNTIME.md](AGENT-RUNTIME.md). |
-| `shoggoth/engines.py`, `engines.d/` | Engine definitions: what each engine or service is, where it listens, and how to recognise it. Data only. |
-| `shoggoth/providers/`, `provbase.py`, `registry.py` | The engine abstraction that starts, stops and serves models. See [ENGINES.md](ENGINES.md). |
-| `shoggoth/llamacpp.py`, `servers.py`, `scan.py` | Shoggoth's own llama.cpp (download, start, router), the servers a person connected, and finding running ones. |
-| `shoggoth/lan.py` | Sharing models with other Shoggoths: beacon, TLS listener, pairing and revocation. |
-| `shoggoth/hardware.py`, `gguf.py`, `modelmeta.py` | Device discovery and telemetry, GGUF header parsing, and the memory-fit estimate. |
-| `shoggoth/library.py`, `modelscan.py`, `hf.py`, `recs.py` | The unified model library, import from other tools' folders, Hugging Face listings and downloads, and the recommended catalog. |
-| `shoggoth/llamatune.py`, `tuning.py` | Model tuning for llama.cpp models, measured with `llama-bench`. |
-| `shoggoth/skills.py`, `pipkgs.py`, `filetypes.py` | Skills (bundled, added and written by models), checked Pi packages, and the attachment handler map. |
-| `shoggoth/workcopy.py`, `folders.py`, `websearch.py` | Work copies, per-folder trust, and the web search tool. |
-| `shoggoth/speech.py`, `tts.py` | Speech to text with whisper.cpp, and read aloud with Piper. Both start on demand and stop when idle. |
-| `shoggoth/piup.py`, `zestup.py` | Updates for Pi and for Shoggoth itself. |
+| `shoggoth/projects.py`, `searchindex.py` | Projects (groups of chats and jobs) and SQLite full-text search over chats and jobs. |
+| `shoggoth/cli.py` | The `shoggoth` CLI for scripts and other agents. See [CLI-FOR-AGENTS.md](CLI-FOR-AGENTS.md). |
+| `shoggoth/appwindow.py`, `webview.py`, `x11icon.py` | Shoggoth window: Chromium-family app window, else GTK WebKit, else a browser tab. |
+| `shoggoth/engines.py`, `engines.d/` | Engine files. Each file describes one engine: identity, detection, endpoint, and optional `run:` section. A file without `run:` is data only. |
+| `shoggoth/router.py`, `enginebase.py`, `registry.py` | Router, engine base interface, and engine registry. The registry contains managed engines, then connections. See [ENGINES.md](ENGINES.md). |
+| `shoggoth/custom.py`, `llamaargs.py`, `enginecheck.py` | Manual engine connection, llama-server command schema, and `engines check/new/list/doctor` commands. |
+| `shoggoth/llamacpp.py`, `connections.py`, `scan.py` | Shoggoth llama.cpp (download, start, router), connected server records, and local engine scan. |
+| `shoggoth/lan.py` | LAN sharing: beacon, TLS listener, pairing, and revocation. |
+| `shoggoth/hardware.py`, `gguf.py`, `modelmeta.py` | Device discovery and telemetry, GGUF header parsing, and memory-fit estimate. |
+| `shoggoth/library.py`, `modelscan.py`, `hf.py`, `recs.py` | Unified model library, model import scan, Hugging Face listing/download, and recommendations. |
+| `shoggoth/llamatune.py`, `tuning.py` | Tuning for llama.cpp models, measured with `llama-bench`. |
+| `shoggoth/skills.py`, `pipkgs.py`, `filetypes.py` | Skills, Pi packages, and attachments. Attachments include handler mapping and text extraction for supported files. |
+| `shoggoth/workcopy.py`, `folders.py`, `websearch.py` | Work copies, per-folder trust, and web search. |
+| `shoggoth/speechmode.py` | Speech mode settings, setup, voices, and Pocket TTS server. |
+| `shoggoth/tts.py` | Text rules for read aloud and OpenAI-shaped speech endpoint. |
+| `shoggoth/piup.py`, `updates.py` | Updates for Pi and for Shoggoth. |
+| `shoggoth/lightpanda.py` | Lightpanda browser for page reading: find, install, update, and run. |
 
 ## Request flow
 
-All model traffic passes through one forwarding function. It streams the upstream response unmodified and classifies each chunk as waiting, thinking (`reasoning_content`, or text inside `<think>` tags), or writing. The Server page and the per-reply speed figure are derived from that classification.
+```mermaid
+sequenceDiagram
+    participant P as The user
+    participant S as Shoggoth
+    participant A as Pi (the agent)
+    participant M as The model (through the router)
+    P->>S: "The tests fail. Fix them."
+    S->>M: Load the chat model if it is not in memory
+    S->>A: Start or reuse Pi for this chat and pass the message
+    A->>M: What should I do?
+    M-->>A: Read receipts.py and run the tests
+    A->>S: Read inside the folder: allowed, no prompt
+    A->>S: Run a command: the gate asks
+    S-->>P: Card: "Shoggoth wants to run a command"
+    P->>S: Allow
+    S->>A: Allowed
+    A->>M: Here is the test output
+    M-->>A: The answer and an edit
+    A-->>S: Stream every step as it happens
+    S-->>P: Show live and save to disk
+```
 
-- The UI's chat and Pi both call `/api/v1`, an authenticated proxy inside the UI server. Their requests are recorded alongside external ones.
-- External clients call the gateway. It exposes only the OpenAI-style endpoints (models, chat, completions, embeddings, responses, audio, images, reranking, and model load and unload), always requires the API key, and listens on loopback unless LAN access is enabled.
-- `/api/*` serves only those same OpenAI-style endpoints (plus Google's own format for Gemini); nothing else is forwarded.
-- A model on a server online is sent to that server directly, with the API format its definition names. A local server is sent to the address the person connected.
+All model traffic passes through a forwarding function. The function streams the upstream response without modification. The function classifies each chunk as waiting, thinking (`reasoning_content` or text inside `<think>` tags), or writing. The Server page and reply-speed classification use this information.
 
-## Sources and engine definitions
+- The UI chat and Pi call `/api/v1`. `/api/v1` is an authenticated proxy inside the UI server. These requests are recorded with external requests.
+- External clients call the gateway. The gateway exposes only OpenAI-style endpoints: models, chat, completions, embeddings, responses, audio, images, reranking, and model load and unload. The gateway always requires the API key. The gateway listens on loopback unless LAN access is enabled.
+- `/api/*` serves only the same OpenAI-style endpoints. It also serves Google-compatible format for Gemini.
 
-`GET /ui/sources` lists what can answer: Shoggoth's own llama.cpp first (`kind: "builtin"`), then each connected server (`engine`), each paired Shoggoth (`shoggoth`) and each server online (`cloud`). Each source carries its state (`ready`, `needs_key`, `offline`, `not_installed`), its models, whether a request leaves this computer, and any error.
+## Engine scanning
 
-`scan.py` finds engines already running on this computer. It reads `/proc/net/tcp`, matches listening ports to processes where it may read `/proc`, and sends each port one `GET /v1/models`. `shoggoth/engines.d/*.yaml` then decides what answered: the process name or working folder (`match`, `cwd`), then a signature in a reply (`identify`), then the category the candidates share. A port several engines use becomes "Inference engine on port N". The scan only reads and sends GETs; it never starts, stops or looks at another computer. `scan.sources()` returns both the connected sources and `found`, the servers that answered but are not connected yet. A paired Shoggoth that stops answering keeps its place with `state: "offline"`, and the beacon listener re-finds it by certificate fingerprint.
+`scan.py` finds engines that run on this computer. It reads `/proc/net/tcp`, matches listening ports to processes when `/proc` access is available, and sends one `GET /v1/models` request to each candidate port.
+
+`shoggoth/engines.d/*.yaml` files identify the response. Shoggoth checks process name or working folder first (`detect.match`, `detect.cwd`), then a response signature (`detect.identify`), then shared category candidates. When several engines share a port, the port becomes "Inference engine on port N".
+
+The scan reads local process information and sends GET requests. The scan does not start engines, stop engines, or inspect another computer. `scan.sources()` returns connected sources and `found` servers that answered but are not connected. A paired Shoggoth that stops answering keeps its place with `state: "offline"`. The beacon listener can find it again by certificate fingerprint.
 
 ## Engine integration
 
-Each engine is a provider (`provider.yaml`, optionally `provider.py`). The registry selects the provider that can run a model, stops what Shoggoth started in any conflicting memory group, starts the target, and routes requests to its endpoint.
+Every engine is one file in `engines.d` and one object to the rest of Shoggoth (`enginebase.Base`). The ownership model differs.
 
-**llama.cpp.** Shoggoth downloads llama.cpp's official Linux build for the graphics card (checked against the checksum GitHub publishes) and runs `llama-server` in router mode: one process on 127.0.0.1 with its own key, `--models-dir <data>/views/llamacpp`, `--models-preset <data>/llamacpp/presets.ini` and `--models-max` from the "keep up to N models loaded" setting. The router starts one process per loaded model. The models folder holds only links: `library.sync_views` links every library file routed to llama.cpp (a split or vision model as a folder of links), and `migrate5.py` links what a 4.x Lemonade downloaded. A router left running by a previous Shoggoth is adopted (`llamacpp/run.json`). The AppImage carries the processor-only build so the first run works offline.
+- **Shoggoth runs it.** The file has a `run:` section. llama.cpp has a `run:` section. A user engine can run after the user allows it.
+- **You run it.** The engine is a connection made of an address, a key, and an engine file that describes it.
 
-**Hugging Face downloads** go straight into the library folder (`hf.py`), verified against the file's sha256.
+See [ENGINES.md](ENGINES.md).
 
-**Connected servers.** A server the person runs (Ollama, LM Studio, llama-server, Strata, Maya, Unsloth, or any OpenAI-style server) is saved by address under Advanced > Engines and becomes an address-only engine. Shoggoth reads its model list and sends requests to it. It never installs, starts, stops, updates or tunes it.
+**llama.cpp** comes from the official Linux llama.cpp build for the detected hardware. Shoggoth downloads the build and checks it against the checksum published by GitHub. Shoggoth runs `llama-server` in router mode. The router starts one process for each loaded model. The AppImage includes a processor-only build so that the first run can work offline.
 
-**Servers online.** None is bundled. A person connects one by address, or describes one with a `category: hosted` definition in their own `engines.d`. A key is saved in the settings file (mode 600) and the page sees only its last four characters. Each definition lists the API formats it speaks; `engines.api_for()` picks one per model from the optional `match` pattern, and `engines.pi_base_url()` gives Pi the base address its client for that format expects. A chat on one of these models says it leaves the computer.
+**Other local inference servers** on the computer, such as Ollama, LM Studio, llama-server, Strata, Maya, Unsloth, or any OpenAI-style server, can be connected by address under **Advanced > Engines**. Each connected server becomes a connection. Shoggoth reads its model list and sends requests to it. Shoggoth does not start, stop, update, or free memory for a connected server.
+
+**Online servers** can be connected by address, or described by a `category: hosted` engine file in your own `engines.d`. Shoggoth does not include built-in online services.
 
 ## Speech
 
-`GET /ui/speech/status` reports the whisper.cpp engine and model. `POST /ui/speech/setup` installs the official processor-only build and its model in the background, with progress in `speech.UPD`. `POST /ui/speech/transcribe` takes 16 kHz mono WAV and returns text; the mic in the composer records that WAV in the page, so no ffmpeg is needed. `whisper-server` starts on demand and stops after 5 idle minutes.
+Speech mode can set itself up at first start. When the page sees `auto_tried` false, the page posts `{auto: true}` to `/ui/speechmode/enable`. The server marks auto setup as tried and starts setup. The server does not start this setup again by itself. If you turn speech off, it stays off until you select **Enable Speech Mode** on the Speech page.
 
-Read aloud lives in `tts.py` and uses Piper. `GET /ui/speech/read` reports it, `POST /ui/speech/read/setup` and `/read/config` install and choose a voice, and `POST /ui/speech/speak` returns WAV. The gateway serves the same as `POST /v1/audio/speech`. It is off until someone turns it on: while off, it refuses and downloads nothing. The page has no Read aloud button yet.
+The Speech page **Enable Speech Mode** action starts the same setup manually. The page starts setup, not the server at startup. This prevents a test server from downloading speech components.
+
+The speech program is Pocket TTS from the Kyutai GitHub release. Shoggoth checks it against the SHA256 value in the release `SHA256SUMS`. Shoggoth stores it in `speechmode.POCKET_ASSETS`.
+
+Pocket TTS speaks English, French, German, Italian, Spanish, and Dutch. Shoggoth offers these languages.
+
+The worker is `pocket-tts serve --language <name>`. It runs on `127.0.0.1` on a free port. It starts at the first request and stops after 5 idle minutes (`speechmode._Worker`). It serves one language at a time and restarts when the answer language changes. `POST /tts` takes text and a built-in voice name and streams WAV. Shoggoth fixes the WAV header before the page receives it.
+
+Settings are `out_lang` (answer language), `voice`, `answers` (`always` or `never`), and `speed`. Settings saved by earlier speech versions are carried over where possible. `answers: talk` becomes `always`.
+
+Routes include `POST /ui/speech/speak`, which returns WAV. The page applies speed as playback rate. `/ui/speechmode/config`, `/voices`, `/sample`, `/remove`, `/cancel`, and `/disable` serve the Speech page and speech menu. `/sample` makes a voice sample once and keeps it. `/remove` removes an answer language model. The gateway `/v1/audio/speech` uses speech mode. `/v1/audio/transcriptions` is not provided by Shoggoth speech mode and is forwarded as another `/v1` path.
+
+In the page, the speaker button beside the message box toggles `answers` between `always` and `never`. Turning it off also stops current playback. Right-click the speaker button, or select the chip beside it, to change voice and language. When answer reading is on, answers can be read sentence by sentence as they stream. Each answer also has a **Read aloud** button.
+
+## Web search and page reading
+
+`websearch.py` searches sources that permit automated use without a key. The configured sources include OpenAlex, arXiv, Crossref, PubMed, Wikipedia, Open Library, and the Internet Archive. DuckDuckGo HTML results are included as a best-effort web source.
+
+`lightpanda.py` finds, installs, updates, and runs Lightpanda. Lightpanda converts a page into Markdown. The module follows the same general update pattern as `piup.py` for Pi. Shoggoth downloads Lightpanda only after the user approves it, from the latest non-prerelease GitHub release.
+
+Every Lightpanda process started by Shoggoth gets `LIGHTPANDA_DISABLE_TELEMETRY=true` and `LIGHTPANDA_DISABLE_CORE_DUMP=1`.
 
 ## Sharing with other Shoggoths
 
-`lan.py` runs the beacon and the pairing protocol; the gateway serves the models over HTTPS. When sharing is on, the gateway listens on every address and uses a self-signed certificate made once. A UDP beacon on port 13309 every 2 seconds carries the computer's name, profile id, version, port, certificate fingerprint and model count, and nothing else. Pairing shows a 6-digit code on the server and takes it on the client; the exchange runs inside the TLS connection the client has already pinned to the beacon's fingerprint. Each client gets its own key, the server keeps only its hash, and **Remove** revokes it at once. The beacon listener updates a saved address only after a TLS handshake against the pinned certificate, never on the beacon alone. See [SECURITY.md](SECURITY.md).
+`lan.py` runs the UDP beacon on port `13309`. In server mode, Shoggoth serves models over HTTPS with a self-signed certificate created once.
+
+A client pins the certificate fingerprint seen in the beacon. Pairing runs inside that TLS connection. A paired Shoggoth appears in `/ui/sources` as `kind: "shoggoth"`. If you pair during Getting ready before you download a model here, Shoggoth can switch this computer to `mode: "connected"` with `client_only` set. No additional model runtime is downloaded until you select **Also run models on this computer**. See [SECURITY.md](SECURITY.md#sharing-with-other-shoggoths).
 
 ## Hardware discovery
 
-- Device lists come from the llama.cpp binary itself, not from enumeration. llama.cpp orders devices differently from `nvidia-smi` (CUDA places the fastest device first), so querying it keeps names and indices consistent. Devices therefore appear only after a backend is installed.
-- Live telemetry is read from `nvidia-smi` (NVIDIA) and from sysfs for the `amdgpu` driver (AMD): memory used and total, load, temperature, power, fan, and the processes holding memory. Process names only; full paths are not collected.
-- The engine log is llama.cpp's own (`<data>/llamacpp/llama-server.log`), which also holds what each model's process printed.
+- Device lists come from the llama.cpp binary, not from separate enumeration. Devices appear after a backend is installed.
+- Live telemetry comes from `nvidia-smi` for NVIDIA and from sysfs for the `amdgpu` driver for AMD. Telemetry can include memory used and total, load, temperature, power, fan, and processes that hold memory.
 
 ## Platform support and known limitations
 
-- **Supported OS:** Linux x86_64 with glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39 or Linux Mint 22 and later): llama.cpp's official builds need it, and the router can't run through a bundled loader because it starts each model's process from its own executable.
-- **Tested hardware:** NVIDIA GPUs. The Vulkan and ROCm builds have not been exercised on real hardware.
-- **AMD telemetry** has been verified only against a simulated amdgpu sysfs tree and a screenshot from a two-Radeon VII system. Two identical AMD devices are matched to llama.cpp devices by order, so their usage may be reported swapped.
-- **Intel devices** are listed and selectable, but report capacity without live usage. The fit estimate treats them as idle.
-- **Gated Hugging Face models** (those requiring a login) are not supported.
-- **Read aloud** has no button in the page yet; its routes and the gateway endpoint work. Piper has been run on x86_64 only, not on aarch64 or armv7l.
-- **Pi packages:** every entry shipped with 5.0 is `enabled: false` until it has been tested with Shoggoth, so the Tools section explains why it cannot be installed yet.
-- **LAN sharing** has not been exercised between two real machines. Pairing, revocation and the offline state are covered by unit tests with fakes.
+- **Supported OS:** Linux x86_64 with glibc 2.34 or newer. This includes Ubuntu 22.04, Debian 12, Fedora 35, Linux Mint 21, or later.
+- **Intel devices:** Intel devices are listed and selectable, but they are not tested.
+- **Gated Hugging Face models:** Models that require a Hugging Face login are not supported.
+- **Speech mode:** Speech mode has been tested on x86_64. aarch64 downloads are pinned but untested. The Pocket TTS build needs a processor with AVX2.
+- **Sharing:** Sharing needs more testing.

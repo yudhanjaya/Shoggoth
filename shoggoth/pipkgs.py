@@ -1,6 +1,8 @@
-"""Curated Pi packages: npm packages that add extensions, skills or prompts to Pi. They run code on this computer, so Shoggoth
-installs only the pinned list in recommendations/pi-packages.yaml, checks every download against the sha512 npm publishes, and
-never runs a lifecycle script (nothing here calls npm or an install hook: the files are only unpacked). Standard library only.
+"""Pi packages: npm packages that add extensions, skills or prompts to Pi. The person installs, updates and removes any package they
+choose, at their own risk: Shoggoth doesn't review what a package does. It does check every download against the sha512 npm
+publishes, takes dependencies only from the npm registry, caps sizes, and never runs a lifecycle script. Nothing here calls npm or an
+install hook, so the files are only unpacked. recommendations/pi-packages.yaml is a short list of suggestions with notes on known
+problems. Standard library only.
 
 Each package is unpacked to <data>/pi-packages/<name>@<version>/ with its dependencies in node_modules beside it.
 """
@@ -44,8 +46,9 @@ def _dirname(name, version):
     return "%s@%s" % (name.replace("/", "__"), version)
 
 
-def curated():
-    """The pinned list: [{name, version, integrity, enabled, notes}]. Entries with a bad name or version are left out."""
+def suggested():
+    """The suggestions list: [{name, version, integrity, enabled, notes}]. Entries with a bad name or version are left out. The
+    version and integrity pin what to install when the person picks a suggestion without naming a version."""
     try:
         with open(LIST_FILE, encoding="utf8") as f:
             doc = yaml.safe_load(f.read(200000))
@@ -58,8 +61,7 @@ def curated():
         name, ver, integ = str(e.get("name") or ""), str(e.get("version") or ""), str(e.get("integrity") or "")
         if not NAME_RE.match(name) or (ver and not VERSION_RE.match(ver)) or (integ and not integ.startswith("sha512-")):
             continue
-        # An enabled entry must be pinned by a sha512 as well as a version; without one it stays "not tested yet".
-        out.append({"name": name, "version": ver, "integrity": integ, "enabled": e.get("enabled") is True and integ.startswith("sha512-"), "notes": str(e.get("notes") or "")})
+        out.append({"name": name, "version": ver, "integrity": integ, "notes": str(e.get("notes") or "")})
     return out
 
 
@@ -171,6 +173,16 @@ def _meta(name, version):
     return meta
 
 
+def latest(name):
+    """The version npm calls latest, or the highest release when it names none."""
+    doc = piup._get_json(_url(name))
+    versions = list((doc.get("versions") or {}).keys())
+    tag = str((doc.get("dist-tags") or {}).get("latest") or "")
+    if tag in versions and VERSION_RE.match(tag):
+        return tag
+    return _pick(versions, "*")
+
+
 def _resolve(name, rng):
     """The exact version of `name` that fits `rng`, from the registry."""
     if VERSION_RE.match(rng):
@@ -269,41 +281,73 @@ def installed():
     return sorted(out, key=lambda p: (p["name"], piup.vkey(p["version"])))
 
 
-def check(name, entries=None):
-    """The pinned entry for `name`, if it can be installed now. Raises RuntimeError with a message fit to show."""
-    entry = next((e for e in (curated() if entries is None else entries) if e["name"] == name), None)
-    if not entry:
-        raise RuntimeError("%s isn't on Shoggoth's list of packages, so it can't be installed." % name)
-    if not entry.get("enabled"):
-        raise RuntimeError("%s hasn't been tested with Shoggoth yet, so it can't be installed." % name)
-    if not str(entry.get("integrity") or "").startswith("sha512-"):
-        raise RuntimeError("%s hasn't been tested with Shoggoth yet (no checksum is pinned), so it can't be installed." % name)
-    if not VERSION_RE.match(entry.get("version") or ""):
-        raise RuntimeError("%s has no pinned version yet, so it can't be installed." % name)
-    return entry
+SPEC_URL = re.compile(r"^https?://(?:www\.)?npmjs\.com/package/((?:@[^/]+/)?[^/?#]+)(?:/v/([^/?#]+))?")
 
 
-def install(name, entries=None):
-    """Install the curated package `name` (exactly its pinned version). Raises RuntimeError with a message fit to show.
-    Progress goes in UPD, for the page to read while the install runs in its thread."""
-    entry = check(name, entries)
-    ver = entry["version"]
+def parse_spec(text):
+    """(name, version or None) from what the person typed: name, name@1.2.3, @scope/name@1.2.3, "npm install name" or an
+    npmjs.com package link. Raises RuntimeError with a message fit to show."""
+    t = re.sub(r"^(?:npm|pnpm|yarn)\s+(?:i|install|add)\s+", "", (text or "").strip())
+    m = SPEC_URL.match(t)
+    name, ver = (urllib.parse.unquote(m.group(1)), m.group(2)) if m else (t, None)
+    if not m:
+        at = t.rfind("@")
+        if at > 0:
+            name, ver = t[:at], t[at + 1:]
+    name, ver = name.strip().lower(), (ver or "").strip() or None
+    if not NAME_RE.match(name):
+        raise RuntimeError("'%s' isn't an npm package name." % (text or "").strip()[:80])
+    if ver is not None and ver != "latest" and not VERSION_RE.match(ver):
+        raise RuntimeError("'%s' isn't an exact version. Leave it out to get the latest one." % ver[:40])
+    return name, (None if ver == "latest" else ver)
+
+
+def looks_like_pi(pkg_dir):
+    """Whether an unpacked package is a Pi package: a `pi` key or the pi-package keyword in package.json, or one of the folders
+    Pi reads by convention."""
+    try:
+        with open(os.path.join(pkg_dir, "package.json")) as f:
+            pj = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if isinstance(pj.get("pi"), dict) or "pi-package" in (pj.get("keywords") or []):
+        return True
+    return any(os.path.isdir(os.path.join(pkg_dir, d)) for d in ("extensions", "skills", "prompts", "themes"))
+
+
+def install(name, version=None, entries=None):
+    """Install `name` at `version`, or at npm's latest. A suggestion's pinned checksum is checked too when the versions match. Other
+    installed versions of it are
+    removed once the new one is in place, so this is also the update. Raises RuntimeError with a message fit to show. Progress
+    goes in UPD, for the page to read while the install runs in its thread."""
+    if not NAME_RE.match(name or ""):
+        raise RuntimeError("'%s' isn't an npm package name." % name)
     UPD.update(state="installing", name=name, done=0, total=1, error=None)
     try:
         with _lock:
             os.makedirs(root(), exist_ok=True)
-            final = os.path.join(root(), _dirname(name, ver))
             work = tempfile.mkdtemp(prefix=".work-", dir=root())
             try:
+                ver = version or latest(name)
+                pin = next((e for e in (suggested() if entries is None else entries) if e["name"] == name and e["version"] == ver), None)
+                expect = pin["integrity"] if pin and pin["integrity"] else None      # a suggestion's pinned checksum, when it is that version
+                final = os.path.join(root(), _dirname(name, ver))
                 job = _Job(work, lambda done, total: UPD.update(done=done, total=total))
                 job.total = 1
                 dest = os.path.join(work, "pkg")
-                meta = job.fetch(name, ver, dest, expect=entry["integrity"])
+                meta = job.fetch(name, ver, dest, expect=expect)
+                if not looks_like_pi(dest):
+                    raise RuntimeError("%s isn't a Pi package. It has no pi section in package.json and none of the folders Pi reads." % name)
                 job.deps(meta, dest, dest)
                 with open(os.path.join(dest, MARK), "w") as f:
                     json.dump({"name": name, "version": ver, "integrity": meta["dist"]["integrity"], "packages": job.count}, f)
                 shutil.rmtree(final, ignore_errors=True)
                 os.replace(dest, final)
+                for p in installed():
+                    if p["name"] == name and p["dir"] != final:
+                        shutil.rmtree(p["dir"], ignore_errors=True)       # the version this one replaces
+                if LATEST.get(name) != ver:
+                    LATEST.pop(name, None)                 # a check that named this version still holds
                 UPD.update(done=job.count, total=job.count)
             except OSError as e:
                 raise RuntimeError("Couldn't install %s (%s)." % (name, getattr(e, "reason", None) or e))
@@ -316,10 +360,16 @@ def install(name, entries=None):
     return {"name": name, "version": ver, "dir": final}
 
 
-def start_install(name, entries=None, on_done=None):
-    """Install a curated package in the background; progress is in UPD and `on_done` runs after a successful install (idle chats
-    restart, so they get the package's skills). False when an install is already running. Refusals raise RuntimeError at once."""
-    check(name, entries)
+def start_install(name, version=None, accept_risk=False, entries=None, on_done=None):
+    """Install or update a package in the background; progress is in UPD and `on_done` runs after a successful install (idle chats
+    restart, so they get the package's tools). The person must have accepted the risk. False when an install is already running.
+    Refusals raise RuntimeError at once."""
+    if accept_risk is not True:
+        raise RuntimeError("Pi tools run someone else's code on your computer. Confirm that you accept the risk to install one.")
+    if not NAME_RE.match(name or ""):
+        raise RuntimeError("'%s' isn't an npm package name." % name)
+    if version is not None and not VERSION_RE.match(version):
+        raise RuntimeError("'%s' isn't an exact version." % version)
     with _start_lock:
         if UPD["state"] == "installing":
             return False
@@ -327,7 +377,7 @@ def start_install(name, entries=None, on_done=None):
 
     def run():
         try:
-            install(name, entries)
+            install(name, version, entries)
         except Exception:  # noqa: BLE001 - install() left the reason in UPD
             return
         if on_done:
@@ -340,42 +390,87 @@ def start_install(name, entries=None, on_done=None):
     return True
 
 
+def _prefs():
+    """The person's switches: {on: load Pi tools at all, off: names of installed ones switched off}."""
+    t = store.load().get("pi_tools") or {}
+    off = t.get("off") if isinstance(t.get("off"), list) else []
+    return {"on": t.get("on") is not False, "off": [str(x) for x in off]}
+
+
+def set_on(name, on):
+    """Switch one installed package on or off for every chat. False when it isn't installed."""
+    if not any(p["name"] == name for p in installed()):
+        return False
+    s = store.load()
+    t = _prefs()
+    off = [x for x in t["off"] if x != name] + ([] if on else [name])
+    s["pi_tools"] = {"on": t["on"], "off": off}
+    store.save(s)
+    return True
+
+
+def set_all(on):
+    """The global switch: with it off, no Pi tool loads in any chat, whatever each one's own switch says."""
+    s = store.load()
+    s["pi_tools"] = dict(_prefs(), on=bool(on))
+    store.save(s)
+
+
+LATEST = {}          # name -> the latest version npm reported, or {"error": message}, from the last check_updates()
+
+
+def check_updates():
+    """Ask npm for the latest version of every installed package. Remembers the answers for summary(); returns how many are newer."""
+    newer = 0
+    for p in installed():
+        try:
+            LATEST[p["name"]] = v = latest(p["name"])
+            newer += _cmp(v, p["version"]) > 0
+        except Exception as e:  # noqa: BLE001 - one unreachable package must not hide the others
+            LATEST[p["name"]] = {"error": str(e) or e.__class__.__name__}
+    return newer
+
+
 def summary():
-    """The pinned list for the Skills page's Tools section: what each package is, whether it is installed and switched on, and the
-    review note. The install in progress is included so the page can show it."""
-    have = {p["name"]: p for p in installed()}
-    out = []
-    for e in curated():
-        p = have.get(e["name"])
-        out.append({"name": e["name"], "version": e["version"], "installed": bool(p), "installed_version": p["version"] if p else None,
-                    "enabled": bool(e["enabled"]), "runs_code": RUNS_CODE, "note": e["notes"]})
-    return {"packages": out, "install": dict(UPD)}
+    """Advanced > Pi tools: every installed package (its version, the latest npm reported, whether it is switched on, and the
+    suggestion's note when it has one), the suggestions not installed yet, the global switch and the install in progress."""
+    prefs = _prefs()
+    notes = {e["name"]: e["notes"] for e in suggested()}
+    mine = []
+    for p in installed():
+        lt = LATEST.get(p["name"])
+        newer = isinstance(lt, str) and _cmp(lt, p["version"]) > 0
+        mine.append({"name": p["name"], "version": p["version"], "latest": lt if isinstance(lt, str) else None,
+                     "update": newer, "check_error": lt.get("error") if isinstance(lt, dict) else None,
+                     "on": p["name"] not in prefs["off"], "note": notes.get(p["name"], ""), "runs_code": RUNS_CODE})
+    have = {p["name"] for p in mine}
+    sug = [{"name": e["name"], "version": e["version"], "note": e["notes"]} for e in suggested() if e["name"] not in have]
+    return {"packages": mine, "suggested": sug, "on": prefs["on"], "install": dict(UPD)}
 
 
 def remove(name):
-    """Delete every installed version of `name`. True when something was removed."""
+    """Delete every installed version of `name`, and forget its switch. True when something was removed."""
     gone = False
     with _lock:
         for p in installed():
             if p["name"] == name:
                 shutil.rmtree(p["dir"], ignore_errors=True)
                 gone = True
+    t = _prefs()
+    if name in t["off"]:
+        s = store.load()
+        s["pi_tools"] = dict(t, off=[x for x in t["off"] if x != name])
+        store.save(s)
     return gone
 
 
-def settings_entries(enabled=None):
-    """The `packages` list for Pi's settings.json: the absolute folder of each installed package that is turned on.
-
-    Pi loads a path as a local package, as is, without copying or installing it. `enabled` is a collection of package names
-    (default: every installed one). Pi's docs also allow {"source": path, "extensions": [...], ...} to filter what loads."""
-    return [p["dir"] for p in installed() if enabled is None or p["name"] in enabled]
-
-
 def active():
-    """The installed packages that load into Pi: installed completely, and still turned on in the pinned list. A package whose entry
-    was switched off (or dropped) in a later release stops loading even though its files are still on disk."""
-    on = {e["name"] for e in curated() if e["enabled"]}
-    return [p for p in installed() if p["name"] in on]
+    """The installed packages that load into Pi: installed completely and switched on by the person, by the global switch and by
+    its own."""
+    prefs = _prefs()
+    if not prefs["on"]:
+        return []
+    return [p for p in installed() if p["name"] not in prefs["off"]]
 
 
 def skill_dirs(pkg_dir):

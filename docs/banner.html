@@ -1,0 +1,43 @@
+<!doctype html>
+<!-- The README banner for Shoggoth 5.0. Source for docs/banner.png: render it with `node docs/banner.mjs`, which adds the
+     app's own fonts (embedded in shoggoth/index.html) and icon (packaging/shoggoth.svg) and saves the picture.
+     The card carries its own cream background and a dark outline, so it reads the same in GitHub's light and dark modes. -->
+<html><head><meta charset="utf-8"><title>Shoggoth 5.0 banner</title>
+<style>
+/*FONTS*/
+:root{--bg:#fffdf7;--ink:#1a1a17;--muted:#58584f;--lemon:#f7d916;--line:#e4e2d8}
+*{box-sizing:border-box;margin:0}
+html,body{background:transparent;width:1600px;height:440px}
+.card{position:absolute;inset:6px;border:4px solid var(--ink);border-radius:36px;background:var(--bg);overflow:hidden;
+  box-shadow:0 6px 0 var(--ink)}
+.floor{position:absolute;left:0;right:0;bottom:0;height:62px;background:#f3f0e6;border-top:2px solid var(--line)}
+.icon{position:absolute;left:64px;top:74px;width:200px;height:200px;filter:drop-shadow(0 10px 14px rgba(0,0,0,.16))}
+.icon svg{width:100%;height:100%}
+.text{position:absolute;left:316px;top:58px}
+h1{font:700 128px/1 "Chakra Petch",sans-serif;color:var(--ink);letter-spacing:-1px;position:relative;display:inline-block;padding:0 6px;isolation:isolate}
+h1::after{content:"";position:absolute;left:0;right:0;bottom:12px;height:24px;background:var(--lemon);z-index:-1}
+h1 span{position:relative;z-index:1}
+.ribbon{display:flex;align-items:stretch;margin-top:26px;height:64px;border-radius:14px;overflow:hidden;width:max-content;
+  box-shadow:0 4px 0 var(--ink);border:3px solid var(--ink)}
+.ribbon .v{background:var(--lemon);color:var(--ink);font:700 40px/58px "Chakra Petch",sans-serif;padding:0 24px}
+.ribbon .m{background:var(--ink);color:#fffdf7;font:700 30px/58px "Chakra Petch",sans-serif;letter-spacing:3px;padding:0 28px;text-transform:uppercase}
+.sub{margin-top:24px;max-width:560px;font:500 30px/1.3 "Inter",sans-serif;color:var(--muted)}
+.crew{position:absolute;right:34px;bottom:16px;display:flex;align-items:flex-end;gap:0}
+.crew img{display:block}
+</style></head>
+<body>
+<div class="card">
+  <div class="floor"></div>
+  <div class="icon"><!--ICON--></div>
+  <div class="text">
+    <h1><span>Shoggoth</span></h1>
+    <div class="ribbon"><div class="v">5.0</div><div class="m">Mom, I'm a real app!</div></div>
+    <p class="sub">Run AI models on your own computer, and put them to work.</p>
+  </div>
+  <div class="crew">
+    <img src="readme/creature-lfm.png" style="width:170px">
+    <img src="readme/creature-gemma12.png" style="width:220px;margin-left:-34px">
+    <img src="readme/creature-qwen36.png" style="width:300px;margin-left:-44px">
+  </div>
+</div>
+</body></html>

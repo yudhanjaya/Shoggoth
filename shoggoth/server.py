@@ -19,13 +19,13 @@ import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import urllib.parse
 from urllib.parse import urlparse, parse_qs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)          # the AppImage runs Python in isolated mode, which doesn't add this folder itself
 
-import store       # noqa: E402  first: it maps old ZEST_* variables to their SHOGGOTH_* names
+import store       # noqa: E402  first: it knows where Shoggoth keeps its folders
+import appwindow   # noqa: E402
 import agent       # noqa: E402
 import custom      # noqa: E402
 import downloads   # noqa: E402
@@ -35,32 +35,34 @@ import gateway     # noqa: E402
 import hardware    # noqa: E402
 import hf          # noqa: E402
 import library     # noqa: E402
+import lightpanda  # noqa: E402  (finds, installs and runs Lightpanda, the page reader)
 import llamaargs   # noqa: E402
 import llamacpp    # noqa: E402
-import migrate5    # noqa: E402
 import modelscan   # noqa: E402
 import piup        # noqa: E402
+import projects    # noqa: E402
 import pipkgs      # noqa: E402
-import provbase    # noqa: E402
+import enginebase    # noqa: E402
 import recs        # noqa: E402
 import scan        # noqa: E402
 import registry    # noqa: E402
 import router      # noqa: E402
 import skills      # noqa: E402
-import servers     # noqa: E402
+import connections     # noqa: E402
 import modelmeta  # noqa: E402
 import tuning      # noqa: E402
 import uiauth      # noqa: E402
 import util        # noqa: E402
 import websearch   # noqa: E402
-import zestup      # noqa: E402
-from util import cached, invalidate, run   # noqa: E402
+import updates      # noqa: E402
+from util import cached, invalidate   # noqa: E402
 
-VERSION = "5.0.0-beta"
+VERSION = "5.0.0"
 hf.VERSION = VERSION          # Hugging Face sees User-Agent: Shoggoth/<version>
+websearch.VERSION = VERSION   # the research APIs see User-Agent: Shoggoth/<version>
 _last_ping = {"t": None}
-import speech      # noqa: E402  (speech to text with whisper.cpp)
-import tts         # noqa: E402  (read aloud with Piper)
+import speechmode  # noqa: E402  (speech mode: one switch for listening and speaking)
+import tts         # noqa: E402  (read aloud: text rules and the doors; the voice lives in speechmode)
 import lan         # noqa: E402  (LAN sharing and pairing; its /ui/lan/* routes are lan.handle)
 lan.VERSION = VERSION
 
@@ -99,6 +101,10 @@ class Tabs:
 TABS = Tabs()
 LOOPBACK_ONLY = {"on": True}
 
+# The agent's search key (uiauth.search_token) opens these routes and no others: the ones Pi's search and page-reading
+# tools call. The page's own secret works everywhere; /ui/lightpanda/check stays page-only (only a person checks for updates).
+SEARCH_TOKEN_ROUTES = ("/ui/search", "/ui/read", "/ui/lightpanda", "/ui/lightpanda/install")
+
 
 # ---------------------------------------------------------------- which engine
 def effective_mode(s):
@@ -107,13 +113,13 @@ def effective_mode(s):
     return "connected" if s.get("mode") in ("connected", "existing") else "builtin"
 
 
-def _provider():
+def _engine():
     return registry.default().get("llamacpp")
 
 
 def _start_engine():
     """Start Shoggoth's llama.cpp (no model loaded) so the model list is there. Does nothing when it is off, not set up yet, or running."""
-    p = _provider()
+    p = _engine()
     if p is None or llamacpp.running() or not llamacpp.choose():
         return False
     try:
@@ -139,16 +145,17 @@ def current_mode():
 # ---------------------------------------------------------------- state for the setup screen
 def paired_shoggoth():
     """True when another Shoggoth is connected and paired (its certificate pinned): its models can be used without llama.cpp here."""
-    return any(h.get("preset") == "shoggoth" and h.get("fp") for h in servers.all())
+    return any(h.get("engine") == "shoggoth" and h.get("fp") for h in connections.all())
 
 
 def setup_state():
     s = store.load()
     return {
         "setup_done": bool(s["setup_done"]),
-        "mode": effective_mode(s), "mode_saved": s["mode"], "client_only": bool(s.get("client_only")),
+        "mode": effective_mode(s), "mode_saved": s["mode"], "client_only": bool(s.get("client_only")) and effective_mode(s) == "connected",
+        "paired": paired_shoggoth(),
         "engine": llamacpp.summary(s),
-        "connected": len(servers.all()),
+        "connected": len(connections.all()),
         "models": {"storage": s["models"]["storage"], "custom_dir": s["models"]["custom_dir"],
                    "hf_dir": modelscan.hf_cache_dir(), "imports": s["models"]["imports"], "view": llamacpp.models_dir()},
         "gpus_found": util.cached("gpus_found", 30, hardware.detect_gpus),
@@ -310,11 +317,13 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = u.path
         if p == "/ui/ping":                                       # the version only: how a second launch finds this Shoggoth
-            return self.send_json({"zest": VERSION, "profile": profile_id()})
+            return self.send_json({"shoggoth": VERSION, "profile": profile_id()})
         if p == "/" and uiauth.enabled() and uiauth.redeem(parse_qs(u.query).get("c", [""])[0]):
             return self._let_in()
-        if not self.authed():
-            return self._refuse(page=p in ("/", "/index.html"))
+        if not (self.authed() or (p in SEARCH_TOKEN_ROUTES and uiauth.search_allowed(self.headers.get("Authorization")))):
+            return self._refuse(page=p in ("/", "/index.html"))     # the agent's search key opens its own routes and nothing else
+        if p == "/" and uiauth.enabled() and uiauth.old_cookie(self.server.server_address[1], self.headers.get("Cookie")):
+            return self._let_in()                                 # a cookie from before sessions: swap it for a session cookie on the page load
         if p.startswith("/ui/lan/"):                              # LAN sharing and pairing (lan.py)
             return self.send_json(*reversed(lan.handle("GET", p, {})))
         if p in ("/", "/index.html"):
@@ -327,17 +336,25 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif p == "/ui/ping":
-            self.send_json({"zest": VERSION})
+            self.send_json({"shoggoth": VERSION})
         elif p == "/ui/docs.md":
             self.send_vendor("../docs.md", "text/markdown; charset=utf-8")
         elif p == "/ui/vendor/mermaid.js":
             self.send_vendor("mermaid.min.js")
         elif p == "/ui/gpu":
             self.send_json({"gpus": library.models_on_cards(hardware.all_gpus()), "t": time.time()})
-        elif p == "/ui/speech/status":
-            self.send_json(speech.status())
-        elif p == "/ui/speech/read":
-            self.send_json(tts.status())
+        elif p == "/ui/speechmode":                              # the Speech page and the speech menu (speechmode.py)
+            self.send_json(speechmode.status())
+        elif p == "/ui/speechmode/voices":
+            self.send_json(speechmode.voices())
+        elif p == "/ui/speechmode/sample":                       # a voice saying hello, made once by Pocket TTS and kept
+            status, ctype, payload = speechmode.ui_sample(parse_qs(u.query).get("voice", [""])[0])
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
         elif p == "/ui/info":
             self.send_json(self._info())
         elif p == "/ui/backends":
@@ -351,15 +368,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(setup_state())
         elif p == "/ui/engine/update":
             self.send_json(dict(llamacpp.UPD))
-        elif p == "/ui/engine/lemonade":
-            self.send_json(migrate5.leftovers(store.data_dir(), library.root()))
         elif p == "/ui/models/scan":
             self.send_json({"sources": modelscan.scan()})
-        elif p == "/ui/models/source":
-            try:
-                self.send_json({"source": modelscan.source_from_path(parse_qs(u.query).get("path", [""])[0])})
-            except ValueError as e:
-                self.send_json({"error": str(e)}, 400)
         elif p == "/ui/fs":
             try:
                 self.send_json(modelscan.list_dir(parse_qs(u.query).get("path", [""])[0]))
@@ -394,34 +404,32 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(self.library_summary())
         elif p == "/ui/disk":
             self.send_json(library.models_disk())
-        elif p == "/ui/library/places":
-            self.send_json({"places": library.places(), "root": library.root()})
-        elif p == "/ui/router":
-            self.send_json({"state": router.state(), "models": router.chat_models()})
-        elif p == "/ui/providers":
+        elif p == "/ui/engines":
             self.send_json(registry.default().summary())
-        elif p == "/ui/servers":
+        elif p == "/ui/connections":
             import engines
-            self.send_json({"presets": servers.presets(), "servers": servers.public(), "definitions_folder": engines.user_dir(),
+            self.send_json({"engines": connections.known(), "connections": connections.public(), "engines_folder": engines.user_dir(),
                             "models_file": os.path.join(recs.user_dir(), "models.yaml")})
         elif p == "/ui/sources":
             self.send_json(own_source(scan.sources(own_ports=self._own_ports())))
         elif p == "/ui/tuning":
             self.send_json({"targets": tuning.targets(), "job": tuning.status()})
-        elif p == "/ui/tuning/job":
-            self.send_json(tuning.status())
         elif p == "/ui/recommendations":
             d = recs.summary()
             d["models"]["recommended"] = library.recommend_fits(d["models"]["recommended"])
             self.send_json(d)
         elif p == "/ui/update":
-            self.send_json(zestup.status())
+            self.send_json(updates.status())
         elif p == "/ui/skills":
             self.send_json({"sets": skills.scan()})
         elif p == "/ui/skills/own":
             self.send_json({"skills": skills.own_list()})
         elif p == "/ui/search":
             self.get_search(parse_qs(u.query))
+        elif p == "/ui/read":
+            self.get_read(parse_qs(u.query))
+        elif p == "/ui/lightpanda":
+            self.get_lightpanda()
         elif p == "/ui/model/headroom":
             self.send_json(modelmeta.headroom_table())
         elif p == "/ui/model":
@@ -434,6 +442,12 @@ class Handler(BaseHTTPRequestHandler):
             self.cowork_live(parse_qs(u.query))
         elif p.startswith("/ui/cowork/job"):
             self.get_cowork_job(p, parse_qs(u.query))
+        elif p == "/ui/cowork/search":                           # one search over every chat and job (projects.py)
+            q = parse_qs(u.query)
+            proj = q["project"][0] if "project" in q else None
+            self.send_json({"hits": projects.search(q.get("q", [""])[0], q.get("kind", ["all"])[0], proj)})
+        elif p == "/ui/cowork/pending":                          # every question waiting on you, for the command line (cli.py)
+            self.send_json({"pending": agent.pending_questions()})
         elif p == "/ui/cowork/folder/info":
             try:
                 self.send_json(folders.info(parse_qs(u.query).get("path", [""])[0]))
@@ -452,12 +466,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_ok():
             return self.send_json({"error": "unexpected Host header"}, 403)
         p = urlparse(self.path).path
-        if not self.authed():
-            return self._refuse()
+        if not (self.authed() or (p == "/ui/lightpanda/install" and uiauth.search_allowed(self.headers.get("Authorization")))):
+            return self._refuse()          # POSTs the agent's key may send: only the Lightpanda install it starts from the chat
         if p == "/ui/ping":                                       # only the real page keeps Shoggoth open
             _last_ping["t"] = time.time()
             TABS.ping(self.headers.get("X-Tab"))
-            return self.send_json({"zest": VERSION, "profile": profile_id()})
+            return self.send_json({"shoggoth": VERSION, "profile": profile_id()})
         if p == "/ui/bye":                                        # a tab says it is closing (sent by the page as it unloads)
             TABS.bye(self.headers.get("X-Tab") or urlparse(self.path).query.partition("tab=")[2])
             return self.send_json({"ok": True})
@@ -467,6 +481,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "cross-origin request refused"}, 403)
         if p.startswith("/api/"):
             return self.proxy()
+        if p == "/ui/quit":                                       # `shoggoth quit` from the command line: stop like Ctrl+C would
+            self.send_json({"ok": True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+        if p == "/ui/open":                                       # a link to another site, clicked in Shoggoth's own window
+            return self.post_open_link()
         if p.startswith("/ui/lan/"):                              # LAN sharing and pairing (lan.py)
             return self.send_json(*reversed(lan.handle("POST", p, self.read_json())))
         if p in ("/ui/models/pull", "/ui/models/downloads/control", "/ui/models/delete", "/ui/models/options"):
@@ -483,12 +503,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": str(e)}, 400)
         if p == "/ui/attach":                                     # a file from the composer: the body is the file (filetypes.py)
             return self.post_attach()
-        if p == "/ui/speech/transcribe":                          # the mic button: the body is the audio itself (speech.py)
-            n = int(self.headers.get("Content-Length") or 0)
-            if n > 64_000_000:
-                return self.send_json({"error": "That recording is too long."}, 413)
-            status, obj = speech.ui_transcribe(self.rfile.read(n) if n else b"", self.headers.get("Content-Type", ""))
-            return self.send_json(obj, status)
         if p == "/ui/speech/speak":                               # Read aloud: the body is the answer to read, the reply a WAV (tts.py)
             body = self.read_json()
             status, ctype, payload = tts.ui_speak(body)
@@ -499,32 +513,35 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(payload)
         handler = {
-            "/ui/speech/setup": self.post_speech_setup,
-            "/ui/speech/read/setup": self.post_speech_read_setup, "/ui/speech/read/config": self.post_speech_read_config,
+            "/ui/speechmode/enable": self.post_speechmode_enable, "/ui/speechmode/cancel": self.post_speechmode_cancel,
+            "/ui/speechmode/disable": self.post_speechmode_disable, "/ui/speechmode/config": self.post_speechmode_config,
+            "/ui/speechmode/remove": self.post_speechmode_remove,
             "/ui/device": self.post_device, "/ui/config": self.post_config,
             "/ui/args/parse": self.post_args_parse, "/ui/args/check": self.post_args_check,
             "/ui/backend": self.post_backend, "/ui/backend/install": self.post_backend_install,
             "/ui/setup/mode": self.post_mode, "/ui/setup/done": self.post_done,
             "/ui/engine/check": self.post_engine_check, "/ui/engine/update": self.post_engine_update,
             "/ui/engine/use": self.post_engine_use, "/ui/engine/restart": self.post_engine_restart,
-            "/ui/engine/lemonade/delete": self.post_lemonade_delete,
             "/ui/sources/scan": self.post_sources_scan,
             "/ui/custom/probe": self.post_custom_probe, "/ui/custom/save": self.post_custom_save,
             "/ui/gateway": self.post_gateway, "/ui/cowork/new": self.post_cowork_new,
             "/ui/cowork/cmd": self.post_cowork_cmd, "/ui/cowork/answer": self.post_cowork_answer,
             "/ui/cowork/mode": self.post_cowork_mode, "/ui/cowork/delete": self.post_cowork_delete,
-            "/ui/cowork/rename": self.post_cowork_rename, "/ui/cowork/model": self.post_cowork_model,
-            "/ui/search/settings": self.post_search_settings, "/ui/search/test": self.post_search_test, "/ui/model/load": self.post_model_load, "/ui/model/unload": self.post_model_unload, "/ui/model/ctx": self.post_model_ctx,
+            "/ui/cowork/model": self.post_cowork_model,
+            "/ui/search/settings": self.post_search_settings, "/ui/lightpanda/install": self.post_lightpanda_install, "/ui/lightpanda/check": self.post_lightpanda_check, "/ui/model/load": self.post_model_load, "/ui/model/unload": self.post_model_unload, "/ui/model/ctx": self.post_model_ctx,
             "/ui/cowork/job/new": self.post_job_new, "/ui/cowork/job/ctl": self.post_job_ctl,
             "/ui/cowork/job/apply": self.post_job_apply, "/ui/cowork/job/discard": self.post_job_discard,
+            "/ui/cowork/job/try": self.post_job_try, "/ui/cowork/job/chat": self.post_job_chat,
+            "/ui/cowork/project/new": self.post_project_new, "/ui/cowork/project/update": self.post_project_update,
+            "/ui/cowork/project/remove": self.post_project_remove, "/ui/cowork/project/decline": self.post_project_decline,
+            "/ui/cowork/move": self.post_cowork_move,
             "/ui/cowork/folders": self.post_cowork_folders, "/ui/cowork/seen": self.post_cowork_seen,
             "/ui/cowork/allow/remove": self.post_allow_remove, "/ui/cowork/folder": self.post_cowork_folder, "/ui/skills/install": self.post_skills_install, "/ui/pi/check": self.post_pi_check,
             "/ui/pi/update": self.post_pi_update, "/ui/packages/install": self.post_package_install,
-            "/ui/packages/remove": self.post_package_remove, "/ui/library/root": self.post_library_root, "/ui/library/folder": self.post_library_folder, "/ui/providers/approve": self.post_provider_approve, "/ui/providers/check": self.post_provider_check, "/ui/providers/update": self.post_provider_update, "/ui/providers/stop": self.post_provider_stop, "/ui/providers/reload": self.post_provider_reload, "/ui/servers": self.post_servers, "/ui/tuning/plan": self.post_tuning_plan, "/ui/model/meta": self.post_model_meta, "/ui/tuning/run": self.post_tuning_run, "/ui/tuning/cancel": self.post_tuning_cancel, "/ui/tuning/action": self.post_tuning_action, "/ui/update/all": self.post_update_all, "/ui/update/restart": self.post_update_restart, "/ui/pi/use": self.post_pi_use,
+            "/ui/packages/remove": self.post_package_remove, "/ui/packages/check": self.post_package_check, "/ui/packages/toggle": self.post_package_toggle, "/ui/library/root": self.post_library_root, "/ui/library/folder": self.post_library_folder, "/ui/engines/approve": self.post_engines_approve, "/ui/engines/check": self.post_engines_check, "/ui/engines/update": self.post_engines_update, "/ui/engines/stop": self.post_engines_stop, "/ui/engines/reload": self.post_engines_reload, "/ui/connections": self.post_connections, "/ui/tuning/plan": self.post_tuning_plan, "/ui/model/meta": self.post_model_meta, "/ui/tuning/run": self.post_tuning_run, "/ui/tuning/cancel": self.post_tuning_cancel, "/ui/tuning/action": self.post_tuning_action, "/ui/update/all": self.post_update_all, "/ui/update/restart": self.post_update_restart, "/ui/pi/use": self.post_pi_use,
             "/ui/skills/remove": self.post_skills_remove, "/ui/skills/toggle": self.post_skills_toggle,
             "/ui/skills/own/save": self.post_own_save, "/ui/skills/own/delete": self.post_own_delete,
             "/ui/chat/make-skill": self.post_make_skill,
-            "/ui/models/storage": self.post_storage, "/ui/models/imports": self.post_imports,
         }.get(p)
         if not handler:
             return self.send_json({"error": "not found"}, 404)
@@ -661,40 +678,44 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(0.3)
         self.send_json({"ok": True, "engine": llamacpp.summary(s)})
 
-    def post_lemonade_delete(self, body):
-        """Delete only the files migrate5 counted as Lemonade's own (never model files), then report what is left."""
-        freed = migrate5.delete_lemonade(store.data_dir(), library.root())
-        self.send_json(dict(ok=True, **freed, **migrate5.leftovers(store.data_dir(), library.root())))
+    # ---- speech mode (speechmode.py)
+    def post_speechmode_enable(self, body):
+        """Start the one-off setup: Pocket TTS and the voice model for the answer language. {auto: true} is the
+        page's first start, which sets speech up only once."""
+        try:
+            started = speechmode.start_enable(str(body.get("lang") or "") or None,
+                                              str(body.get("voice") or "") or None, auto=bool(body.get("auto")))
+        except speechmode.SpeechModeError as e:
+            return self.send_json({"error": str(e)}, e.status)
+        self.send_json({"ok": True, "started": started, "speech": speechmode.status()})
 
-    # ---- speech to text
-    def post_speech_setup(self, body):
-        """Install whisper.cpp's processor build and its model (in the background; progress at GET /ui/speech/status)."""
-        self.send_json({"ok": True, "started": speech.start_setup(), "speech": speech.status()})
+    def post_speechmode_cancel(self, body):
+        """Stop the setup in progress; finished steps stay finished."""
+        speechmode.cancel()
+        self.send_json({"ok": True, "speech": speechmode.status()})
 
-    # ---- read aloud (tts.py)
-    def post_speech_read_setup(self, body):
-        """Download Piper and the chosen voice (in the background; progress at GET /ui/speech/read)."""
-        self.send_json({"ok": True, "started": tts.start_setup(str(body.get("voice") or "") or None), "read": tts.status()})
+    def post_speechmode_disable(self, body):
+        """Turn speech mode off: the workers stop, every file that was downloaded stays."""
+        speechmode.disable()
+        self.send_json({"ok": True, "speech": speechmode.status()})
 
-    def post_speech_read_config(self, body):
-        """Turn Read aloud on or off, and pick the voice. Turning it off stops the engine and keeps what was downloaded."""
-        kw = {}
-        if "enabled" in body:
-            kw["enabled"] = bool(body["enabled"])
-        if "voice" in body:
-            voice = str(body["voice"] or "")
-            if voice not in tts.VOICES:
-                return self.send_json({"error": "Shoggoth doesn't have a voice called %s." % (voice or "that")}, 400)
-            kw["voice"] = voice
-        if not kw:
-            raise ValueError("Nothing to change.")
-        store.update(lambda st: st.setdefault("tts", {}).update(kw))
-        invalidate()
-        if kw.get("enabled") is False:
-            tts.stop()
-        elif kw.get("voice"):
-            tts.stop()                                     # the voice changed, so the running engine is the wrong one
-        self.send_json({"ok": True, "read": tts.status()})
+    def post_speechmode_config(self, body):
+        """Change the answer language, the voice, when answers are read and the speed. An answer language whose model isn't here yet
+        starts a download, whose progress is at GET /ui/speechmode."""
+        try:
+            speechmode.set_config(**{k: v for k, v in body.items()
+                                     if k in ("out_lang", "voice", "answers", "speed")})
+        except speechmode.SpeechModeError as e:
+            return self.send_json({"error": str(e)}, 400)
+        self.send_json({"ok": True, "speech": speechmode.status()})
+
+    def post_speechmode_remove(self, body):
+        """Delete a language's voice model, unless answers are read in it."""
+        try:
+            speechmode.remove_lang(str(body.get("lang") or ""))
+        except speechmode.SpeechModeError as e:
+            return self.send_json({"error": str(e)}, e.status)
+        self.send_json({"ok": True, "speech": speechmode.status()})
 
     # ---- files attached in a chat
     def post_attach(self):
@@ -712,14 +733,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(e)}, 400)
 
     # ---- where models live
-    def post_storage(self, body):
-        s = store.load()
-        modelscan.set_storage(s, body.get("kind"), body.get("path"))
-        store.save(s)
-        ok, msg = library.reload_engine()
-        invalidate()
-        self.send_json({"ok": ok, "message": msg, "models": setup_state()["models"]})
-
     def post_imports(self, body):
         s = store.load()
         chosen, seen = [], set()
@@ -756,7 +769,7 @@ class Handler(BaseHTTPRequestHandler):
         rec = None
         if self.command == "POST" and gateway.INFER.match(path):      # Shoggoth's own chat shows up on the Server page too
             model, stream = gateway.describe(body, path)
-            rec = gateway.REC.start("Shoggoth", "zest", self.command, path, model, stream, "local")
+            rec = gateway.REC.start("Shoggoth", "shoggoth", self.command, path, model, stream, "local")
         gateway.relay(self, self.command, self.path, body, rec, store.load()["gateway"]["capture"] if rec else False, merge_models=True)
 
     # ---- the Server page
@@ -786,7 +799,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- Cowork: the Pi agent
     def post_cowork_new(self, body):
-        t = agent.create(body.get("cwd"), body.get("mode", "ask"), str(body.get("model", "")), body.get("folders"))
+        t = agent.create(body.get("cwd"), body.get("mode", "ask"), str(body.get("model", "")), body.get("folders"), str(body.get("project") or ""))
         self.send_json({"ok": True, "task": t})
 
     def post_cowork_cmd(self, body):
@@ -816,36 +829,54 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"ok": True})
 
     def post_cowork_delete(self, body):
-        agent.delete(str(body.get("id", "")))
-        self.send_json({"ok": True})
+        """Delete a chat or job (id), or several at once (ids): the All chats page's Delete them."""
+        ids = body.get("ids") if isinstance(body.get("ids"), list) else [body.get("id", "")]
+        for sid in ids[:2000]:
+            agent.delete(str(sid))
+        self.send_json({"ok": True, "deleted": len(ids)})
 
-    def post_cowork_rename(self, body):
-        agent.rename(str(body.get("id", "")), body.get("title", ""))
-        self.send_json({"ok": True})
-
-    # ---- web search for the chat (asked first by the approval gate in Pi; Shoggoth only does the fetching)
+    # ---- web search and page reading for the chat (asked first by the approval gate in Pi; Shoggoth only does the fetching)
     def get_search(self, q):
         if not agent.search_enabled():
             return self.send_json({"error": "Web search is switched off in Shoggoth."}, 403)
+        kinds = tuple(k for k in (s.strip() for s in q.get("kinds", [""])[0].split(",")) if k)
         try:
-            self.send_json({"results": websearch.search(q.get("q", [""])[0], int(q.get("n", ["6"])[0] or 6), agent.search_config())})
+            self.send_json({"results": websearch.search(q.get("q", [""])[0], int(q.get("n", ["6"])[0] or 6), agent.search_config(), kinds)})
         except websearch.SearchError as e:
-            # the model reads this text: when DuckDuckGo refuses, it is told to send the person to get a key
-            self.send_json({"error": websearch.NEED_KEY if e.need_key else str(e), "need_key": e.need_key}, 502)
+            self.send_json({"error": str(e)}, 502)      # the model reads this text, so it stays one sentence a person could act on
         except ValueError as e:
             self.send_json({"error": str(e)}, 400)
 
+    def get_read(self, q):
+        """One page as Markdown for the chat's read tool. This can block for up to 30 s, which the threaded server absorbs."""
+        if not agent.search_enabled():
+            return self.send_json({"error": "Web search is switched off in Shoggoth.", "code": "off"}, 403)
+        try:
+            self.send_json(lightpanda.read(q.get("url", [""])[0]))
+        except lightpanda.ReadError as e:
+            out = {"error": str(e), "code": e.code}
+            if e.code == "missing":
+                out["setup"] = lightpanda.status()      # the setup card in the chat needs the size and whether this computer is supported
+            self.send_json(out, 502)
+
+    def get_lightpanda(self):
+        self.send_json(lightpanda.status())
+
     def post_search_settings(self, body):
-        agent.set_search(body.get("enabled"), body.get("provider"), body.get("brave_key"), body.get("tavily_key"))
+        try:
+            agent.set_search(body.get("enabled"), body.get("email"), body.get("ask"))
+        except ValueError as e:
+            return self.send_json({"error": str(e)}, 400)
         self.send_json(dict(agent.search_public(), ok=True))
 
-    def post_search_test(self, body):
-        """The Test button: one real search with the settings as they are, reported in plain words."""
+    def post_lightpanda_install(self, body):
+        self.send_json({"started": lightpanda.start_install(), "status": lightpanda.status()})
+
+    def post_lightpanda_check(self, body):
         try:
-            r = websearch.search("shoggoth", 3, agent.search_config())
-            self.send_json({"ok": True, "message": "It works: %d results, the first from %s." % (len(r), urllib.parse.urlparse(r[0]["url"]).netloc)})
-        except websearch.SearchError as e:
-            self.send_json({"ok": False, "need_key": e.need_key, "message": str(e)})
+            self.send_json(lightpanda.check())
+        except RuntimeError as e:
+            self.send_json({"error": str(e)}, 502)
 
     # ---- the model in memory (the chat bar)
     def post_model_load(self, body):
@@ -884,15 +915,24 @@ class Handler(BaseHTTPRequestHandler):
     def post_pi_update(self, body):
         self.send_json({"started": piup.start_update(), "update": dict(piup.UPD)})
 
-    # ---- Pi packages: only the pinned list in recommendations/pi-packages.yaml can be installed
+    # ---- Pi packages: any npm package the person chooses, at their own risk
     def post_package_install(self, body):
-        """Install one pinned package in the background; progress comes with GET /ui/packages. Only a list entry can be installed."""
-        name = str(body.get("name") or "").strip()
+        """Install or update one package in the background; progress comes with GET /ui/packages. The body is {spec} as the person
+        typed it (name, name@version or an npmjs.com link) or {name, version}, plus accept_risk: true."""
         try:
-            started = pipkgs.start_install(name, on_done=agent.restart_idle)
+            if body.get("spec"):
+                name, version = pipkgs.parse_spec(str(body.get("spec")))
+            else:
+                name, version = str(body.get("name") or "").strip(), (str(body.get("version") or "").strip() or None)
+            started = pipkgs.start_install(name, version, accept_risk=body.get("accept_risk") is True, on_done=agent.restart_idle)
         except RuntimeError as e:
             return self.send_json({"ok": False, "error": str(e)}, 400)
         self.send_json({"ok": True, "started": started, "packages": pipkgs.summary()})
+
+    def post_package_check(self, body):
+        """Ask npm for the latest version of every installed package."""
+        newer = pipkgs.check_updates()
+        self.send_json({"ok": True, "newer": newer, "packages": pipkgs.summary()})
 
     def post_package_remove(self, body):
         name = str(body.get("name") or "").strip()
@@ -902,6 +942,18 @@ class Handler(BaseHTTPRequestHandler):
         if gone:
             agent.restart_idle()          # idle chats restart, so the package's skills go with them
         self.send_json({"ok": True, "removed": gone, "packages": pipkgs.summary()})
+
+    def post_package_toggle(self, body):
+        """Switch one installed package ({name, on}), or every Pi tool at once ({all: true, on}), for every chat. Idle chats restart."""
+        on = body.get("on") is True
+        if body.get("all") is True:
+            pipkgs.set_all(on)
+        else:
+            name = str(body.get("name") or "").strip()
+            if not pipkgs.NAME_RE.match(name) or not pipkgs.set_on(name, on):
+                return self.send_json({"ok": False, "error": "That package isn't installed."}, 400)
+        agent.restart_idle()
+        self.send_json({"ok": True, "packages": pipkgs.summary()})
 
     @staticmethod
     def library_summary():
@@ -928,39 +980,39 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(self.library_summary())
 
     @staticmethod
-    def _provider(body):
+    def _engine(body):
         p = registry.default().get(str(body.get("id", "")))
         if not p:
             raise ValueError("No such engine.")
         return p
 
-    def post_provider_check(self, body):
+    def post_engines_check(self, body):
         """Is a newer version of this engine available? One answer shape for every engine."""
-        p = self._provider(body)
+        p = self._engine(body)
         try:
             c = p.update_check()
         except NotImplementedError:
             return self.send_json({"supported": False, "available": False})
-        except provbase.ProviderError as e:
+        except enginebase.EngineError as e:
             return self.send_json({"supported": True, "available": False, "error": str(e)})
         d = c.get("detail") or {}
         latest = d.get("latest") or (d.get("engine") or {}).get("offered") or ""
         self.send_json({"supported": c.get("supported", True), "available": bool(c.get("available")), "deferred": bool(c.get("deferred")), "major": bool(c.get("major")),
                         "latest": latest, "note": c.get("note", "")})
 
-    def post_provider_update(self, body):
-        p = self._provider(body)
+    def post_engines_update(self, body):
+        p = self._engine(body)
         try:
             started = bool(p.update(lambda t: None))
         except NotImplementedError:
             raise ValueError("That engine can't be updated from here.")
-        except provbase.ProviderError as e:
+        except enginebase.EngineError as e:
             raise ValueError(str(e))
         self.send_json({"started": started, "update": p.update_status()})
 
-    def post_provider_stop(self, body):
+    def post_engines_stop(self, body):
         """Stop what Shoggoth started for this engine. Never stops one the person started."""
-        p = self._provider(body)
+        p = self._engine(body)
         try:
             ok, msg = p.stop()
         except NotImplementedError:
@@ -968,16 +1020,26 @@ class Handler(BaseHTTPRequestHandler):
         invalidate("info")
         self.send_json({"ok": ok, "error": msg}, 200 if ok else 409)
 
-    def post_provider_approve(self, body):
+    def post_engines_approve(self, body):
         registry.default().approve(str(body.get("id", "")))
         self.send_json(registry.default().summary())
 
-    def post_provider_reload(self, body):
+    def post_engines_reload(self, body):
         self.send_json(registry.reload().summary())
 
     def post_sources_scan(self, body):
         """Look at what is listening on this computer again (the Look again button) and return the same shape as GET /ui/sources."""
         self.send_json(own_source(scan.sources(own_ports=self._own_ports(), fresh=True)))
+
+    def post_open_link(self):
+        """Open a link in the person's own browser. Only for the window on this computer, and only web addresses."""
+        if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return self.send_json({"error": "only on this computer"}, 403)
+        link = str(self.read_json().get("url", ""))
+        if not re.match(r"^https?://\S+$", link):
+            return self.send_json({"error": "not a web address"}, 400)
+        webbrowser.open(link)
+        self.send_json({"ok": True})
 
     def post_custom_probe(self, body):
         """The Hook up something else form's Test button: one chat request and one tool request, in plain words."""
@@ -994,25 +1056,25 @@ class Handler(BaseHTTPRequestHandler):
             registry.reload()
             router.invalidate()
             scan.forget()
-        self.send_json(dict(r, servers=servers.public()), 200 if r["ok"] else 400)
+        self.send_json(dict(r, connections=connections.public()), 200 if r["ok"] else 400)
 
     def _own_ports(self):
         """This Shoggoth's port and its llama.cpp's (the router's and each loaded model's), never offered as a server to connect."""
         return tuple({self.server.server_address[1]} | llamacpp.own_ports())
 
-    def post_servers(self, body):
-        """Probe and connect, or remove, a server the person runs themselves. Shoggoth only ever talks to these; it never starts or stops them."""
+    def post_connections(self, body):
+        """Probe and connect, or remove, an engine the person runs themselves. Shoggoth only ever talks to these; it never starts or stops them."""
         act = body.get("action")
         if act == "probe":
-            result = dict(servers.connect_found(typed={"preset": str(body.get("preset", "")), "url": str(body.get("url", "")), "key": str(body.get("key", "")).strip()}), ok=True)
+            result = dict(connections.connect_found(typed={"engine": str(body.get("engine", "")), "url": str(body.get("url", "")), "key": str(body.get("key", "")).strip()}), ok=True)
         elif act == "remove":
-            servers.remove(str(body.get("id", "")))
+            connections.remove(str(body.get("id", "")))
             result = {"ok": True}
         else:
             raise ValueError("Choose to probe and connect, or to remove a server.")
         registry.reload()
         router.invalidate()
-        self.send_json(dict(result, servers=servers.public()))
+        self.send_json(dict(result, connections=connections.public()))
 
     @staticmethod
     def _tune_args(body):
@@ -1037,7 +1099,9 @@ class Handler(BaseHTTPRequestHandler):
             gb = None if body.get("headroom_gb") in (None, "") else max(0.0, min(64.0, float(body["headroom_gb"])))
         except (TypeError, ValueError):
             raise ValueError("Headroom is a number of gigabytes.")
-        self.send_json({"ok": True, "meta": modelmeta.update(model, headroom_gb=gb)})
+        meta = modelmeta.update(model, headroom_gb=gb)
+        library.apply_headroom()                 # into llama.cpp's presets, for the next time the model loads
+        self.send_json({"ok": True, "meta": meta})
 
     def post_tuning_cancel(self, body):
         self.send_json({"ok": tuning.cancel()})
@@ -1048,10 +1112,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"ok": ok, "error": msg, "targets": tuning.targets()}, 200 if ok else 409)
 
     def post_update_all(self, body):
-        self.send_json({"started": zestup.start_all(VERSION, current_mode()), **zestup.status()})
+        self.send_json({"started": updates.start_all(VERSION, current_mode()), **updates.status()})
 
     def post_update_restart(self, body):
-        zestup.restart(zestup.UPD.get("path"))
+        updates.restart(updates.UPD.get("path"))
         self.send_json({"ok": True})
         threading.Timer(0.5, os.kill, args=(os.getpid(), signal.SIGTERM)).start()
 
@@ -1129,6 +1193,35 @@ class Handler(BaseHTTPRequestHandler):
     def post_job_discard(self, body):
         self.send_json(agent.job_discard(str(body.get("id", ""))))
 
+    # ---- projects: places that hold related chats and jobs (projects.py)
+    def post_project_new(self, body):
+        self.send_json({"ok": True, "project": projects.create(body.get("name", ""), body.get("color", "lemon"), body.get("folder", ""),
+                                                                body.get("instructions", ""), body.get("bring") or [])})
+
+    def post_project_update(self, body):
+        kw = {k: body[k] for k in ("name", "color", "folder", "instructions") if k in body}
+        self.send_json({"ok": True, "project": projects.update(str(body.get("id", "")), **kw)})
+
+    def post_project_remove(self, body):
+        projects.remove(str(body.get("id", "")))
+        self.send_json({"ok": True})
+
+    def post_project_decline(self, body):
+        projects.decline(body.get("folder", ""))
+        self.send_json({"ok": True})
+
+    def post_cowork_move(self, body):
+        ids = body.get("ids") or []
+        self.send_json({"ok": True, "moved": projects.move(ids if isinstance(ids, list) else [], str(body.get("project") or ""))})
+
+    def post_job_try(self, body):
+        """Try the check now, from the Start a job form: run it once in the folder and say what it gives."""
+        self.send_json(agent.try_check(body.get("folder", ""), body.get("check", "")))
+
+    def post_job_chat(self, body):
+        """Chat about this job: a new chat in its folder that already knows what the job did."""
+        self.send_json({"ok": True, "task": agent.chat_about(str(body.get("id", "")))})
+
     def post_cowork_folders(self, body):
         agent.set_folders(str(body.get("id", "")), body.get("folders") or [])
         self.send_json({"ok": True})
@@ -1183,7 +1276,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 if batch:
                     cursor = batch[-1][0]
-                if batch and batch[-1][1].get("type") == "zest_exit":
+                if batch and batch[-1][1].get("type") == "shoggoth_exit":
                     return
         except OSError:
             pass
@@ -1203,8 +1296,29 @@ def open_window(host, port):
             url += "?c=" + code
     except (OSError, ValueError, AttributeError):
         pass                                                      # it will show the "start Shoggoth again" page, which says what to do
-    webbrowser.open(url)
+    show(url)
     return url
+
+
+def warm_search():
+    """Build or catch up the search index (searchindex.py) in the background at start, so the first search is quick."""
+    try:
+        import searchindex
+        if searchindex.available():
+            searchindex.refresh(agent._load_index())
+    except Exception as e:  # noqa: BLE001 - search can always catch up later
+        sys.stderr.write("Shoggoth: the search index could not be built yet: %r\n" % e)
+
+
+def window_profile():
+    """The browser profile Shoggoth's app window uses, kept apart from the person's own browsing."""
+    return os.path.join(store.data_dir(), "window")
+
+
+def show(url):
+    """Shoggoth in a window of its own (see appwindow.py), or a browser tab when there is no way to make one."""
+    if appwindow.show(url, window_profile()) == "browser":
+        print("Opened Shoggoth in your browser. With Chrome, Chromium or Brave (or GTK WebKit) it opens in its own window.", flush=True)
 
 
 def profile_id():
@@ -1212,13 +1326,13 @@ def profile_id():
     return hashlib.sha256(os.path.abspath(store.data_dir()).encode()).hexdigest()[:12]
 
 
-def zest_info(host, port):
-    """What the Shoggoth answering on this port says about itself ({zest: version, profile: id}), or None when it isn't Shoggoth."""
+def shoggoth_info(host, port):
+    """What the Shoggoth answering on this port says about itself ({shoggoth: version, profile: id}), or None when it isn't Shoggoth."""
     try:
         c = http.client.HTTPConnection(host, port, timeout=1.5)
         c.request("GET", "/ui/ping")
         info = json.loads(c.getresponse().read())
-        return info if isinstance(info, dict) and info.get("zest") else None
+        return info if isinstance(info, dict) and info.get("shoggoth") else None
     except (OSError, ValueError, AttributeError):
         return None
 
@@ -1229,7 +1343,7 @@ def choose_port(port, version, profile, probe, taken):
     first = probe(port)
     if not first:
         return "start", port                                        # free, or something that isn't Shoggoth (starting will say so)
-    mine = [p for p in range(port, port + 11) if (probe(p) or {}).get("zest") == version and (probe(p) or {}).get("profile") == profile]
+    mine = [p for p in range(port, port + 11) if (probe(p) or {}).get("shoggoth") == version and (probe(p) or {}).get("profile") == profile]
     if mine:
         return "reuse", mine[0]
     for p in range(port + 1, port + 11):
@@ -1252,20 +1366,25 @@ def watchdog(srv, grace):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "--app"]            # the AppImage adds --app; `Shoggoth.AppImage providers check <folder>` is the tool for engine authors
-    if args[:1] == ["providers"]:
-        import provcheck
-        sys.exit(provcheck.main(args[1:]))
+    args = [a for a in sys.argv[1:] if a != "--app"]            # the AppImage adds --app; `Shoggoth.AppImage engines check <file>` is the tool for engine authors
+    if args[:1] == ["providers"]:                               # what 5.0 beta called it
+        sys.stderr.write("`providers` is now `engines`: Shoggoth.AppImage engines %s\n" % " ".join(args[1:]))
+        args[0] = "engines"
     if args[:1] == ["recommendations"]:
         sys.exit(recs.main(args[1:]))
     if args[:1] == ["engines"]:
         import engines
         sys.exit(engines.main(args[1:]))
-    ap = argparse.ArgumentParser(description="Shoggoth: runs models on this computer with llama.cpp")
+    import cli
+    if args[:1] and args[0] in cli.COMMANDS:                    # `shoggoth status`, `shoggoth job start ...`: talk to the Shoggoth that is running
+        sys.exit(cli.main(args))
+    ap = argparse.ArgumentParser(description="Shoggoth: runs models on this computer with llama.cpp",
+                                 epilog="To use a running Shoggoth from a terminal (status, models, chat, job ...), run: shoggoth help")
     ap.add_argument("--host", default=os.environ.get("SHOGGOTH_HOST", "127.0.0.1"), help="address to listen on (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=int(os.environ.get("SHOGGOTH_PORT", "13306")), help="port to listen on (default 13306)")
-    ap.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
+    ap.add_argument("--no-browser", action="store_true", help="don't open a window")
     ap.add_argument("--app", action="store_true", help="desktop mode: quit automatically a few minutes after the browser tab is closed")
+    ap.add_argument("--keep-running", action="store_true", help="never quit on its own, even with no window (`shoggoth start --no-window`)")
     ap.add_argument("--version", action="version", version="Shoggoth " + VERSION)
     a = ap.parse_args()
 
@@ -1279,7 +1398,7 @@ def main():
             return True
         except OSError:
             return False
-    action, port = choose_port(a.port, VERSION, profile_id(), lambda p: zest_info(shown, p), taken)
+    action, port = choose_port(a.port, VERSION, profile_id(), lambda p: shoggoth_info(shown, p), taken)
     if action == "reuse":  # a second launch: just show the one that is already running
         print(f"Shoggoth is already running at http://{shown}:{port}")
         if not a.no_browser:
@@ -1295,19 +1414,22 @@ def main():
     srv.daemon_threads = True
 
     try:
-        servers.migrate_strata()          # a Strata typed in before Strata was removed becomes a connected server
+        import engines
+        for what, where in engines.migrate_user():  # 5.0 beta's providers/ folders and definitions, in one format in engines.d
+            sys.stderr.write("Shoggoth: %s %s\n" % (what, where))
+        registry.reload()
+    except Exception as e:  # noqa: BLE001 - never stop Shoggoth starting over old files
+        sys.stderr.write("Shoggoth: couldn't carry the 5.0 beta engine files over: %r\n" % e)
+    try:
+        connections.migrate_strata()          # a Strata typed in before Strata was removed becomes a connected server
     except Exception as e:  # noqa: BLE001 - never stop Shoggoth starting over old settings
         sys.stderr.write("Shoggoth: couldn't carry the saved Strata servers over: %r\n" % e)
-    agent.set_zest_port(a.port)
+    agent.set_ui_port(a.port)
     agent.recover()
+    threading.Thread(target=warm_search, daemon=True).start()
     piup.on_installed.append(agent.restart_idle)
     threading.Thread(target=agent.reaper, daemon=True).start()
     threading.Thread(target=router.watch, daemon=True).start()
-    try:
-        import migrate5
-        migrate5.run(store.data_dir(), library.root())       # a 4.x profile's Lemonade models, once (it can run again safely)
-    except Exception as e:  # noqa: BLE001 - never stop Shoggoth starting over old settings
-        sys.stderr.write("Shoggoth: couldn't carry the 4.x models over: %r\n" % e)
     s = store.load()
     apply_mode(s)
     b = llamacpp.choose(s)
@@ -1322,10 +1444,10 @@ def main():
         print("Other apps can't connect yet: " + gateway.GATEWAY.error, flush=True)
 
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(0)))   # so Shoggoth's llama.cpp is stopped too
-    if a.app:
+    if a.app and not a.keep_running:
         threading.Thread(target=watchdog, args=(srv, int(os.environ.get("SHOGGOTH_APP_GRACE", "180"))), daemon=True).start()
     if not a.no_browser:
-        threading.Timer(0.6, webbrowser.open, args=(url + "/?c=" + uiauth.new_code() if uiauth.enabled() else url,)).start()
+        threading.Timer(0.6, show, args=(url + "/?c=" + uiauth.new_code() if uiauth.enabled() else url,)).start()
     try:
         srv.serve_forever()
     except (KeyboardInterrupt, SystemExit):
@@ -1334,6 +1456,7 @@ def main():
         agent.stop_all()
         gateway.GATEWAY.stop()
         router.stop_started()     # what Shoggoth started goes with it; nothing keeps holding memory with no one left to stop it
+        speechmode.stop()         # the speech worker too (Pocket TTS would otherwise outlive Shoggoth)
         srv.server_close()        # free the port first; stopping llama.cpp can take a few seconds
         llamacpp.stop()
 

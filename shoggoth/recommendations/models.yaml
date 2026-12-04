@@ -18,6 +18,7 @@ version: 1
 # `quants` maps a few quantisations, by the name in the repo, to their size in GB, so a card can offer a smaller one.
 # `label` is an optional chip on the card (it also shows in the chat's model picker), `take` the text. The cards keep this order.
 # Text is the owner's own words; do not paraphrase it. No speed figures: they can't be predicted for other people's computers.
+# `size_gb` is the Q4 file plus its picture file, when it has one. The takes are the "Pick it when" column of the models page, as written.
 recommended:
   # Small: runs on almost any computer, starts in seconds.
   # ggml-org's own conversion. It needs llama.cpp b11941 or newer (LFM3-Omni support, llama.cpp PR 31257).
@@ -34,8 +35,37 @@ recommended:
       Q4_K_M: 1.1
       Q8_0: 1.85
     take: >-
-      An extraordinarily tiny model for what it can do. Can handle images and text, often as competent as models twice its parameter
-      count. It can understand quite a few languages, and is extremely fast due to its size.
+      You want a model that can handle text, pictures and sound, but on old or low-power hardware. This is the smallest model I could
+      find that does all three without being total rubbish.
+  # openbmb's own GGUF. Shoggoth doesn't know the uploader, so it is marked trusted.
+  - id: MiniCPM5-2B
+    title: MiniCPM5-2B
+    size_gb: 1.56
+    tools: true
+    trusted: true
+    download:
+      checkpoint: openbmb/MiniCPM5-2B-GGUF:MiniCPM5-2B-Q4_K_M.gguf
+    quants:
+      Q4_K_M: 1.56
+      Q8_0: 2.68
+    take: >-
+      A good pick for search, coding, tool use and long context if you don't have a GPU. Despite being a 2B model, it reliably performs
+      above its weight class.
+  # Text only: the repo has a picture file, but NVIDIA lists text in and text out.
+  - id: Nemotron-3.5-Bolt-E4B
+    title: Nemotron-3.5-Bolt-E4B
+    size_gb: 5.06
+    tools: true
+    download:
+      checkpoint: unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF:NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf
+    quants:
+      UD-Q4_K_XL: 5.06
+      UD-Q5_K_XL: 5.83
+      UD-Q6_K_XL: 7.26
+      UD-Q8_K_XL: 8.19
+    take: >-
+      If you want a chatty, natural-sounding assistant that fits anywhere. NVIDIA post-trained this from Gemma-4-E4B for voice and
+      device assistants, adding better multi-turn tool use and instruction following.
   - id: LFM2.5-8B-A1B
     title: LFM2.5-8B-A1B
     size_gb: 5.2
@@ -47,23 +77,56 @@ recommended:
       Q6_K: 7.09
       Q8_0: 9.01
     take: >-
-      Competent all-rounder. Terse language, handles tool calls reasonably well, fast - an excellent all-round pick.
-  # Shoggoth fetches the bartowski Q4_K_M directly. It needs llama.cpp b11393 or newer,
-  # which fixed MiMo's tool-call template detection.
-  - id: user.MiMo-V2.6-Distill-Qwen-9B-Q4_K_M
-    also: [MiMo-V2.6-Distill-Qwen-9B-Q4_K_M]      # the name 4.x used, without the `user.` it was added under
-    title: MiMo-V2.6-Distill-Qwen-9B
-    size_gb: 5.84
+      For when text interaction and reply speed matters most. Only 1B parameters are active, so despite its size, it's the fastest model
+      in the tier.
+  - id: Qwen3.5-9B
+    title: Qwen3.5-9B
+    size_gb: 6.6
     tools: true
+    vision: true
     download:
-      checkpoint: bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF:MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf
+      checkpoint: unsloth/Qwen3.5-9B-GGUF:Qwen3.5-9B-Q4_K_M.gguf
+      mmproj: unsloth/Qwen3.5-9B-GGUF:mmproj-F16.gguf
     quants:
-      Q4_K_M: 5.84
-      Q6_K: 7.79
-      Q8_0: 9.55
+      Q4_K_M: 5.68
+      Q6_K: 7.46
+      Q8_0: 9.53
     take: >-
-      An upgraded version of Qwen 9B. Improved tool calling, managed to pass our code debug tests without issues. A little verbose:
-      tends to go on at length, prone to looping sometimes.
+      Stock Qwen with no finetune quirks. The Qwen line tend to be decent at a variety of tasks, so this is probably the best
+      all-rounder on this list.
+  # Ornith AI's own GGUF, marked trusted. Its picture file is named after the model, in the same repo.
+  - id: Ornith-1.5-9B
+    title: Ornith-1.5-9B
+    size_gb: 6.7
+    tools: true
+    vision: true
+    trusted: true
+    download:
+      checkpoint: ornith-ai/Ornith-1.5-9B-GGUF:Ornith-1.5-9B-Q4_K_M.gguf
+      mmproj: ornith-ai/Ornith-1.5-9B-GGUF:mmproj-Ornith-1.5-9B-BF16.gguf
+    quants:
+      Q4_K_M: 5.78
+      Q6_K: 7.56
+      Q8_0: 9.79
+    take: >-
+      A Qwen fine-tune that does better at agentic coding and code support, so if you want something that can assist in your IDE, this
+      might be worth looking at.
+  # empero-ai's own GGUF, marked trusted. Text only.
+  - id: Qwen3.8-9B-Distill
+    title: Qwen3.8-9B-Distill
+    size_gb: 5.78
+    tools: true
+    reasoning: true
+    trusted: true
+    download:
+      checkpoint: empero-ai/Qwen3.8-9B-Distill-GGUF:Qwen3.8-9B-Q4_K_M.gguf
+    quants:
+      Q4_K_M: 5.78
+      Q6_K: 7.56
+      Q8_0: 9.79
+    take: >-
+      A Qwen fine-tune with better reasoning. It was trained on 70K traces from a far larger Qwen3.8, weighted toward maths and
+      competitive programming.
   - id: Gemma-4-12B-it-MTP-GGUF
     title: Gemma-4-12B-it (MTP)
     size_gb: 7.75
@@ -77,68 +140,39 @@ recommended:
       Q6_K: 9.79
       Q8_0: 12.67
     take: >-
-      Arguably the best conversationalist of the lot at this size; perhaps not the best at tool-calling. Lacks nuanced reasoning and may
-      hallucinate wildly in long-context tasks.
+      The best conversationalist in the tier.
 
   # Medium
-  - id: Qwen3.6-35B-A3B-MTP-GGUF
-    title: Qwen3.6-35B-A3B (MTP)
-    size_gb: 23.8
+  - id: LFM2.5-24B-A2B
+    title: LFM2.5-24B-A2B
+    size_gb: 14.88
+    tools: true
+    reasoning: true
+    download:
+      checkpoint: unsloth/LFM2.5-24B-A2B-GGUF:LFM2.5-24B-A2B-UD-Q4_K_XL.gguf
+    quants:
+      UD-Q4_K_XL: 14.88
+      UD-Q5_K_XL: 17.92
+      UD-Q6_K_XL: 21.86
+      Q8_0: 25.49
+    take: >-
+      You want a fast agent with room left for context. Only 2.45B parameters are active, it always reasons, and it covers 16 languages.
+  # A newer architecture (`inkling2_loop`). llama.cpp b12977, the build the AppImage bundles, knows it.
+  - id: Inkling-2-Mini
+    title: Inkling-2-Mini
+    size_gb: 17.25
     tools: true
     vision: true
     download:
-      checkpoint: unsloth/Qwen3.6-35B-A3B-MTP-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
-      mmproj: unsloth/Qwen3.6-35B-A3B-MTP-GGUF:mmproj-F16.gguf
+      checkpoint: unsloth/Inkling-2-Mini-GGUF:Inkling-2-Mini-UD-Q4_K_M.gguf
+      mmproj: unsloth/Inkling-2-Mini-GGUF:mmproj-F16.gguf
     quants:
-      Q4_K_M: 22.66
-      Q6_K: 30.01
-      Q8_0: 37.80
+      UD-Q4_K_M: 16.61
+      UD-Q4_K_XL: 17.63
+      UD-Q8_K_XL: 22.87
     take: >-
-      The current king of getting shit done on a single GPU. A Mixture-of-Experts model that only activates 3B of its 35B parameters;
-      exceptional tool calling for its size. Very AI-esque conversation, but the default pick.
-  - id: Gemma-4-26B-A4B-it-MTP-GGUF
-    title: Gemma-4-26B-A4B-it (MTP)
-    size_gb: 18.5
-    tools: true
-    vision: true
-    download:
-      checkpoint: unsloth/gemma-4-26B-A4B-it-GGUF:gemma-4-26B-A4B-it-UD-Q4_K_M.gguf
-      mmproj: unsloth/gemma-4-26B-A4B-it-GGUF:mmproj-F16.gguf
-    quants:
-      Q4_K_M: 16.95
-      Q6_K: 23.17
-      Q8_0: 26.86
-    take: >-
-      The alternate to Qwen 3.6. Slightly smaller, but excellent at long-context tasks, multilingual work and reasoning; not as good at
-      Qwen at coding tasks.
-  - id: GLM-4.7-Flash-GGUF
-    title: GLM-4.7-Flash
-    size_gb: 17.5
-    tools: true
-    download:
-      checkpoint: unsloth/GLM-4.7-Flash-GGUF:GLM-4.7-Flash-Q4_K_M.gguf
-    quants:
-      Q4_K_M: 18.31
-      Q6_K: 24.69
-      Q8_0: 31.84
-    take: >-
-      A fast model but a prolific bullshitter. Hallucinates wildly, especially if you give it coding or tool-calling tasks. Run if you
-      prefer its writing style or can't run Qwen.
-  - id: Gemma-4-31B-it-MTP-GGUF
-    title: Gemma-4-31B-it (MTP)
-    size_gb: 20.0
-    tools: true
-    vision: true
-    download:
-      checkpoint: unsloth/gemma-4-31B-it-GGUF:gemma-4-31B-it-Q4_K_M.gguf
-      mmproj: unsloth/gemma-4-31B-it-GGUF:mmproj-F16.gguf
-    quants:
-      Q4_K_M: 18.32
-      Q6_K: 25.20
-      Q8_0: 32.64
-    take: >-
-      Excels at conversation, writing, and general tasks; is not as good as the Qwen models at tool-calling, agentic work, or coding.
-      Good balance of speed and power; think of it as Gemini's Flash model in a box.
+      You a highly competent model that can handle long documents. It has 3.4B active parameters, takes images, has a 1M context window
+      and an Apache licence. It is slower, because its middle layers loop, but is one of the best in this weight class.
   - id: Qwen3.8-27B-GGUF
     title: Qwen3.8-27B
     size_gb: 18.8
@@ -153,8 +187,102 @@ recommended:
       Q6_K: 21.98
       Q8_0: 29.05
     take: >-
-      Excellent at coding for its size, but utterly neurotic and slow. Empires have risen and fallen in the time it takes to respond.
-      Use if you're very patient or have good hardware, like an RTX 5090 or above.
+      You want 2026's most dependable workhorse for tools, coding and agents. It has reasoning and vision, and is extremely popular,
+      albeit slow and a tad neurotic in its reasoning.
+  - id: Gemma-4-26B-A4B-it-MTP-GGUF
+    title: Gemma-4-26B-A4B-it (MTP)
+    size_gb: 18.5
+    tools: true
+    vision: true
+    download:
+      checkpoint: unsloth/gemma-4-26B-A4B-it-GGUF:gemma-4-26B-A4B-it-UD-Q4_K_M.gguf
+      mmproj: unsloth/gemma-4-26B-A4B-it-GGUF:mmproj-F16.gguf
+    quants:
+      Q4_K_M: 16.95
+      Q6_K: 23.17
+      Q8_0: 26.86
+    take: >-
+      For when you want a stellar conversationalist that can handle long context, multilingual work and reasoning at high speed.
+  - id: GLM-4.7-Flash-GGUF
+    title: GLM-4.7-Flash
+    size_gb: 17.5
+    tools: true
+    download:
+      checkpoint: unsloth/GLM-4.7-Flash-GGUF:GLM-4.7-Flash-Q4_K_M.gguf
+    quants:
+      Q4_K_M: 18.31
+      Q6_K: 24.69
+      Q8_0: 31.84
+    take: >-
+      A temperamental pick. I find it blazing fast, but incredibly prone to hallucinations.
+  - id: Gemma-4-31B-it-MTP-GGUF
+    title: Gemma-4-31B-it (MTP)
+    size_gb: 20.0
+    tools: true
+    vision: true
+    download:
+      checkpoint: unsloth/gemma-4-31B-it-GGUF:gemma-4-31B-it-Q4_K_M.gguf
+      mmproj: unsloth/gemma-4-31B-it-GGUF:mmproj-F16.gguf
+    quants:
+      Q4_K_M: 18.32
+      Q6_K: 25.20
+      Q8_0: 32.64
+    take: >-
+      You want the best writing and conversation quality in the weight class. Slower than MOEs, but a solid reasoner and basically the
+      equivalent of the free Gemini app.
+  # A newer architecture (`qwen4exp`). llama.cpp b12977, the build the AppImage bundles, knows it.
+  # The Q4 is two files (23.7 and 11.5 GB), 35.2 GB together, and 36.1 GB with the picture file. `size_gb` is set to the first file
+  # so that the card stays in Medium, as the owner decided. Shoggoth still downloads both files.
+  - id: Qwen4-35B-A3B
+    title: Qwen4-35B-A3B
+    size_gb: 23.7
+    tools: true
+    vision: true
+    download:
+      checkpoint: unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M
+      mmproj: unsloth/Qwen4-35B-A3B-GGUF:mmproj-F16.gguf
+    quants:
+      UD-Q4_K_M: 35.18
+      UD-Q6_K: 50.95
+      UD-Q8_K_XL: 62.29
+    take: >-
+      The reigning default, an excellent balance between speed and competency at almost every task. Requires much larger models to beat
+      it in workloads. Its predecessor was also the default pick in this category.
+
+# Models > the Large section. `title` is its heading and `parts` the text above its cards, in order. A part has `text` (`code` and
+# [links](https://example.com) work) and may have `links`, a row of {label, url}. Very large models are run by other programs, so
+# this section points to them. A `large` of yours replaces this one.
+large:
+  title: Large models (for 12 or more GB of VRAM, 32 or more MB of RAM, plus patience)
+  parts:
+    - text: >-
+        This is where you have to get a little more technical. Recent advances have given us incredible large models than can run on
+        local hardware - but requirements often start at 12 or more GB of VRAM, 32 or more MB of RAM, and a fast NVME drive if you want
+        a usable experience.
+    - text: >-
+        If you have these things, Shoggoth (which relies on llama.cpp for inference) is best used as a front-end; you're better off
+        using more specialized inference engines to actually handle the models.
+    - text: "My recommendations:"
+      links:
+        - {label: Strata, url: "https://github.com/Niko1221/Strata"}
+        - {label: PolyStrata, url: "https://github.com/simplexai-labs/PolyStrata"}
+        - {label: Maya, url: "https://github.com/mw00/project-maya"}
+    - text: "Between them, they let you run models that (as of the time of writing) are as close to state of the art as it gets, like:"
+      links:
+        - {label: Qwen3.8-Flash-Next, url: "https://github.com/Niko1221/Strata"}
+        - {label: Kolibri 1, url: "https://github.com/simplexai-labs/PolyStrata"}
+        - {label: Ling-3.2-air, url: "https://github.com/mw00/project-maya"}
+        - {label: Hy4-Flash, url: "https://github.com/Niko1221/Strata"}
+        - {label: GLM-5.3-Flash, url: "https://github.com/mw00/project-maya"}
+        - {label: DeepSeek V4 Flash, url: "https://github.com/simplexai-labs/PolyStrata"}
+        - {label: DeepSeek V4.1 Flash 1017, url: "https://github.com/mw00/project-maya"}
+        - {label: MiniMax-M3.1-Flash, url: "https://github.com/mw00/project-maya"}
+        - {label: Inkling 2 Small, url: "https://github.com/mw00/project-maya"}
+        - {label: GLM-5.3, url: "https://github.com/mw00/project-maya"}
+    - text: >-
+        If you're nontechnical, start with Strata and Qwen 3.8 Flash-Next. In testing, we found that Shoggoth, using Qwen 3.6, could
+        perfectly set up them up for you, even on obscure hardware. Be warned that you're going to have to do some reading and
+        understanding of how these models work and their tradeoffs.
 
 # The first-run screen: "Choose your first model", one card per size. Each size shows the first model in `models` that this
 # computer can run. `recommended: true` marks the one Shoggoth suggests.
@@ -164,7 +292,7 @@ first_run:
     blurb: Answers fast and keeps it short. Runs on almost any computer.
     start: Ready in seconds
   - size: medium
-    models: [Qwen3.6-35B-A3B-MTP-GGUF, Gemma-4-26B-A4B-it-MTP-GGUF, Gemma-4-31B-it-MTP-GGUF]
+    models: [Qwen4-35B-A3B, Gemma-4-26B-A4B-it-MTP-GGUF, Gemma-4-31B-it-MTP-GGUF]
     blurb: "My general pick: fast and good at everyday tasks, research and simple code."
     start: Ready in seconds
     recommended: true

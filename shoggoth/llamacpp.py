@@ -12,6 +12,7 @@ import http.client
 import json
 import logging
 import os
+import platform
 import re
 import shutil
 import signal
@@ -28,24 +29,31 @@ import store
 import util
 
 REPO = "ggml-org/llama.cpp"
-NEEDS_GLIBC = (2, 38)                 # what the official ubuntu builds link against (libggml-base needs GLIBC_2.38 on b12375)
-GLIBC_DISTROS = "Ubuntu 24.04, Debian 13, Fedora 39 or Linux Mint 22"
+NEEDS_GLIBC = (2, 34)                 # what the official ubuntu builds link against (GLIBC_2.34 at most on b12977, from objdump -T)
+GLIBC_DISTROS = "Ubuntu 22.04, Debian 12, Fedora 35 or Linux Mint 21"
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORTS = range(13340, 13360)
 _lock = threading.RLock()
 _state = {"proc": None, "pid": None, "port": None, "key": None, "error": None}
 UPD = {"state": "idle", "bytes": 0, "total": 0, "tag": None, "backend": None, "error": None}
 
-# Backend → (main asset, runtime asset or None). {t} is the release tag.
+# Backend → (main asset, runtime asset or None). {t} is the release tag, {a} the architecture name llama.cpp uses (x64, arm64).
 ASSETS = {
-    "cpu": ("llama-{t}-bin-ubuntu-x64.tar.gz", None),
-    "vulkan": ("llama-{t}-bin-ubuntu-vulkan-x64.tar.gz", None),
-    "cuda12": ("llama-{t}-bin-ubuntu-cuda-12.8-x64.tar.gz", "cudart-llama-{t}-bin-ubuntu-cuda-12.8-x64.tar.gz"),
-    "cuda13": ("llama-{t}-bin-ubuntu-cuda-13.5-x64.tar.gz", "cudart-llama-{t}-bin-ubuntu-cuda-13.5-x64.tar.gz"),
-    "rocm": ("llama-{t}-bin-ubuntu-rocm-10.0-x64.tar.gz", None),
+    "cpu": ("llama-{t}-bin-ubuntu-{a}.tar.gz", None),
+    "vulkan": ("llama-{t}-bin-ubuntu-vulkan-{a}.tar.gz", None),
+    "cuda12": ("llama-{t}-bin-ubuntu-cuda-12.8-{a}.tar.gz", "cudart-llama-{t}-bin-ubuntu-cuda-12.8-{a}.tar.gz"),
+    "cuda13": ("llama-{t}-bin-ubuntu-cuda-13.5-{a}.tar.gz", "cudart-llama-{t}-bin-ubuntu-cuda-13.5-{a}.tar.gz"),
+    "rocm": ("llama-{t}-bin-ubuntu-rocm-10.0-{a}.tar.gz", None),
 }
+# Which architectures each backend is published for (llama.cpp's release page).
+ARCHES = {"cpu": ("x64", "arm64"), "vulkan": ("x64", "arm64"), "cuda12": ("x64",), "cuda13": ("x64", "arm64"), "rocm": ("x64",)}
 NAMES = {"cpu": "Processor only", "vulkan": "Vulkan (AMD, Intel, NVIDIA)", "cuda12": "NVIDIA CUDA 12",
          "cuda13": "NVIDIA CUDA 13", "rocm": "AMD ROCm"}
+# The graphics chips llama.cpp's ROCm build is compiled for (the ubuntu-24-rocm job in its release workflow). Any other AMD chip uses Vulkan.
+ROCM_TARGETS = frozenset("gfx908 gfx90a gfx942 gfx950 gfx1010 gfx1011 gfx1012 gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036 "
+                         "gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1200 gfx1201".split())
+CUDA12_DRIVER = 525                   # CUDA 12.x needs an NVIDIA driver at least this new
+CUDA13_MIN_CC = 7.5                   # CUDA 13 dropped Maxwell, Pascal and Volta cards
 CUDA13_DRIVER = 580                   # CUDA 13.x needs an NVIDIA driver at least this new
 
 
@@ -67,7 +75,7 @@ def _run_file():
 
 
 def models_dir():
-    """The folder the router reads models from: the library's view for llama.cpp (links only; see library.sync_views and migrate5)."""
+    """The folder the router reads models from: the library's view for llama.cpp (links only; see library.sync_views)."""
     return os.path.join(store.data_dir(), "views", "llamacpp")
 
 
@@ -92,26 +100,51 @@ def pick_release(releases):
     return max(good, key=lambda r: _tag_num(r["tag_name"]), default=None)
 
 
-def pick_backend(nvidia_driver=None, amd=False):
-    """The build for this computer. nvidia_driver: the driver's major version, or None when there is no NVIDIA card."""
+def arch():
+    """The architecture name llama.cpp's builds use for this computer: x64, arm64, or the raw name when there is no build."""
+    return {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
+
+
+def backend_order(nvidia_driver=None, amd_gfx=None, other_gpu=False, cuda_cc=None, machine_arch="x64"):
+    """The builds to try on this computer, best first; the last is always the processor-only build.
+    nvidia_driver: the NVIDIA driver's major version, or None with no NVIDIA card. cuda_cc: the lowest compute capability among the
+    NVIDIA cards (None when unknown). amd_gfx: None with no AMD card, else the list of its chips' gfx names (it may be empty when
+    unknown). other_gpu: a graphics card that only Vulkan drives (Intel, or one on a driver Shoggoth can't query)."""
+    order = []
     if nvidia_driver:
-        return "cuda13" if nvidia_driver >= CUDA13_DRIVER else "cuda12"
-    if amd:
-        return "vulkan"               # ROCm needs a matching ROCm install; Vulkan works with the stock driver
-    return "cpu"
+        if nvidia_driver < CUDA12_DRIVER:
+            order.append("vulkan")        # too old for any CUDA build Shoggoth ships
+        elif nvidia_driver >= CUDA13_DRIVER and (cuda_cc is None or cuda_cc >= CUDA13_MIN_CC):
+            order.append("cuda13")
+        else:
+            order.append("cuda12")
+    if amd_gfx is not None:
+        if any(g in ROCM_TARGETS for g in amd_gfx):
+            order.append("rocm")          # ROCm where the build has kernels for the chip; Vulkan covers the rest
+        order.append("vulkan")
+    if other_gpu:
+        order.append("vulkan")
+    order.append("cpu")
+    seen = []
+    for b in order:
+        if b not in seen and machine_arch in ARCHES[b]:
+            seen.append(b)
+    return seen or ["cpu"]
 
 
-def pick_assets(release, backend):
+def pick_assets(release, backend, machine_arch="x64"):
     """[(name, url, size, sha256)] for the build, or raise if any file is missing or has no published checksum."""
     if backend not in ASSETS:
         raise RuntimeError("Shoggoth doesn't know the %s build." % backend)
+    if machine_arch not in ARCHES[backend]:
+        raise RuntimeError("llama.cpp has no %s build for %s computers." % (NAMES[backend], machine_arch))
     tag = release["tag_name"]
     by_name = {a.get("name"): a for a in release.get("assets", [])}
     out = []
     for pattern in ASSETS[backend]:
         if not pattern:
             continue
-        name = pattern.format(t=tag)
+        name = pattern.format(t=tag, a=machine_arch)
         a = by_name.get(name)
         if not a:
             raise RuntimeError("llama.cpp %s has no %s build (%s)." % (tag, NAMES[backend], name))
@@ -126,6 +159,18 @@ def nvidia_driver():
     code, out = util.run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], 5)
     m = re.match(r"\s*(\d+)", out) if code == 0 else None
     return int(m.group(1)) if m else None
+
+
+def nvidia_min_cc():
+    """The lowest compute capability among the NVIDIA cards (7.5 for a 2080, 8.9 for a 4080), or None when the driver doesn't say."""
+    code, out = util.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], 5)
+    vals = []
+    for line in out.splitlines() if code == 0 else []:
+        try:
+            vals.append(float(line.strip()))
+        except ValueError:
+            return None
+    return min(vals) if vals else None
 
 
 def _get_json(url):
@@ -197,11 +242,6 @@ def _smoke(exe):
     _, out = util.run([exe, "--version"], 15, env=_env(os.path.dirname(os.path.abspath(exe))))
     m = re.search(r"build (\d+)", out)
     return ("b" + m.group(1) if m else None), out
-
-
-def version_of(exe):
-    """'b12375' from `llama-server --version`, or None when it won't run. Run the way start() runs it."""
-    return _smoke(exe)[0]
 
 
 def glibc_failure(out):
@@ -341,7 +381,7 @@ def _download(url, path, sha256, cancel=None, size=0):
 def install(backend, release=None, cancel=None):
     """Download, verify and unpack one build. Returns its builds() entry. Progress is in UPD."""
     rel = release or latest()
-    files = pick_assets(rel, backend)
+    files = pick_assets(rel, backend, arch())
     tag = rel["tag_name"]
     final = os.path.join(root(), tag, backend)
     os.makedirs(root(), exist_ok=True)
@@ -774,7 +814,16 @@ def start_update(backend=None, release=None):
 
     def run():
         try:
-            b = install(want, release)
+            chain = [want]
+            if not backend and want == recommended():       # nothing was asked for: fall back down the list when a build can't use the card
+                chain = [want] + [b for b in candidates() if b != want]
+            for i, name in enumerate(chain):
+                UPD.update(backend=name)
+                b = install(name, release)
+                if name == "cpu" or i == len(chain) - 1 or sees_gpu(b):
+                    break
+                logging.getLogger("shoggoth").warning("llama.cpp %s build installed but sees no graphics card; trying %s", name, chain[i + 1])
+                shutil.rmtree(b["dir"], ignore_errors=True)
             store.update(lambda st: st.setdefault("llamacpp", {}).update(backend=b["backend"], tag=""))
         except Exception as e:  # noqa: BLE001 - install() already put the reason in UPD
             UPD.update(state="error", error=UPD.get("error") or str(e) or e.__class__.__name__)
@@ -782,15 +831,34 @@ def start_update(backend=None, release=None):
     return True
 
 
-def recommended():
-    """The build for this computer's graphics card."""
-    amd = False
+def candidates():
+    """The builds to try for this computer, best first (see backend_order)."""
+    amd, other = None, False
     try:
         import hardware
-        amd = any(g.get("vendor") == "AMD" for g in hardware.detect_gpus())
+        amd = hardware.amd_gfx_targets() if any(g.get("vendor") == "AMD" for g in hardware.detect_gpus()) else None
+        other = any(g.get("vendor") == "Intel" for g in hardware.detect_gpus())
     except Exception:  # noqa: BLE001
         pass
-    return pick_backend(nvidia_driver(), amd)
+    drv = nvidia_driver()
+    if not drv:                           # a card is there but nvidia-smi can't speak for it: Vulkan can still drive it
+        try:
+            import hardware
+            other = other or any(g.get("vendor") == "NVIDIA" for g in hardware.detect_gpus())
+        except Exception:  # noqa: BLE001
+            pass
+    return backend_order(drv, amd, other, nvidia_min_cc() if drv else None, arch())
+
+
+def recommended():
+    """The build for this computer's graphics card."""
+    return candidates()[0]
+
+
+def sees_gpu(build):
+    """True when the build can use a graphics card here: `llama-server --list-devices` names a device other than the processor."""
+    _, out = util.run([build["server"], "--list-devices"], 30, env=_env(build["dir"]))
+    return any(not m.group(1).lower().startswith("cpu") for m in re.finditer(r"^\s*([A-Za-z]+\d*):\s*\S.*\(\d+ MiB", out, re.M))
 
 
 def summary(settings=None):

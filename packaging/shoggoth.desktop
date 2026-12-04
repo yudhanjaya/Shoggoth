@@ -6,5 +6,6 @@ Comment=Run AI models on your own computer
 Exec=shoggoth
 Icon=shoggoth
 Terminal=false
+StartupWMClass=Shoggoth
 Categories=Utility;Development;
 Keywords=llm;llama;local;ai;gpu;chat;

@@ -233,7 +233,9 @@ def expert_bytes(path):
 
 _NOT_CHAT = {"clip": "projector", "dflash": "drafter", "parakeet": "speech", "whisper": "speech", "moonshine": "speech", "bert": "embedding",
              "nomic-bert": "embedding", "jina-bert-v2": "embedding", "jina-bert-v3": "embedding", "modernbert": "embedding", "neo-bert": "embedding",
-             "t5encoder": "embedding", "wavtokenizer-dec": "speech"}
+             "t5encoder": "embedding", "wavtokenizer-dec": "speech", "canary": "speech"}
+_SPEECH_ARCH = re.compile(r"whisper|moonshine|parakeet|canary|wavtokenizer|vocoder|snac|kokoro|(^|[-_])(asr|tts|stt)([-_]|$)", re.I)
+_SPEECH_NAME = re.compile(r"(^|[^a-z])(tts|asr|stt|whisper|moonshine|parakeet|canary|kokoro|outetts|orpheus)([^a-z]|$)")
 
 
 def role_of(architecture, stem="", folder=""):
@@ -244,7 +246,11 @@ def role_of(architecture, stem="", folder=""):
         return "unknown"
     if architecture in _NOT_CHAT:
         return _NOT_CHAT[architecture]
+    if _SPEECH_ARCH.search(architecture):                    # moonshine_streaming, canary, a new whisper: hearing and speaking, never chat
+        return "speech"
     low = (stem + " " + os.path.basename(folder or "")).lower()
+    if _SPEECH_NAME.search(low):                             # a speech model on a language model's architecture (OuteTTS, Orpheus)
+        return "speech"
     if "shared" in low or "engram" in low:
         return "support"
     return "chat"

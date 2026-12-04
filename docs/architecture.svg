@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" viewBox="0 0 1280 960" width="1280" height="960" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">Shoggoth's architecture</title>
+  <desc id="d">The page, the command line, other apps and other Shoggoths reach one Python process. Inside it, the UI server and the gateway send all model traffic through one proxy to the router, which runs llama.cpp or a server the person connected. The agent runtime starts one Pi process per chat or job. Speech, web reading and updates run beside it. Everything is kept on disk in two folders and the models folder.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#55555f"/></marker>
+    <marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#b07d00"/></marker>
+    <style>
+      .h{font-size:15px;font-weight:650;fill:#1d1d22}
+      .s{font-size:12.5px;fill:#4d4d58}
+      .m{white-space:pre;font-family:'JetBrains Mono',Menlo,Consolas,monospace;font-size:11.5px;fill:#4d4d58}
+      .t{font-size:16px;font-weight:700;fill:#1d1d22}
+      .l{font-size:11.5px;fill:#55555f}
+      .ext{fill:#eef3f8;stroke:#9fb3c8;stroke-width:1.2}
+      .grp{fill:#ffffff;stroke:#d6cfb8;stroke-width:1.2}
+      .hot{fill:#fff6dc;stroke:#d9a520;stroke-width:1.4}
+      .kid{fill:#f4effa;stroke:#b3a3cf;stroke-width:1.2}
+      .dsk{fill:#f2f2f0;stroke:#bdbdb5;stroke-width:1.2}
+      .c{fill:none;stroke:#55555f;stroke-width:1.4}
+      .mt{fill:none;stroke:#b07d00;stroke-width:2.6}
+      .dl{fill:none;stroke:#55555f;stroke-width:1.3;stroke-dasharray:5 4}
+    </style>
+  </defs>
+  <rect width="1280" height="960" fill="#ffffff"/>
+
+  <!-- who uses it -->
+  <rect class="ext" x="20" y="20" width="290" height="80" rx="10"/>
+  <text class="h" x="36" y="46">You</text>
+  <text class="s" x="36" y="66">The page: index.html, in Shoggoth's</text>
+  <text class="s" x="36" y="84">own window (appwindow.py, webview.py)</text>
+
+  <rect class="ext" x="330" y="20" width="290" height="80" rx="10"/>
+  <text class="h" x="346" y="46">Scripts and other agents</text>
+  <text class="s" x="346" y="66">The shoggoth command line (cli.py),</text>
+  <text class="s" x="346" y="84">with the page's secret as a bearer token</text>
+
+  <rect class="ext" x="640" y="20" width="300" height="80" rx="10"/>
+  <text class="h" x="656" y="46">Other apps</text>
+  <text class="s" x="656" y="66">Any OpenAI-style client,</text>
+  <text class="s" x="656" y="84">with the gateway's API key</text>
+
+  <rect class="ext" x="960" y="20" width="300" height="80" rx="10"/>
+  <text class="h" x="976" y="46">Other Shoggoths</text>
+  <text class="s" x="976" y="66">Paired with a 6-digit code, over HTTPS</text>
+  <text class="s" x="976" y="84">only, each with its own key (lan.py)</text>
+
+  <!-- the process -->
+  <rect x="20" y="140" width="1240" height="500" rx="14" fill="#faf8f1" stroke="#c9c2a8" stroke-width="1.5"/>
+  <text class="t" x="640" y="168" text-anchor="middle">Shoggoth: one Python process, standard library only</text>
+
+  <rect class="grp" x="40" y="185" width="400" height="90" rx="10"/>
+  <text class="h" x="56" y="210">UI server · server.py :13306</text>
+  <text class="s" x="56" y="230">Every /ui route, the live event stream, settings (store.py)</text>
+  <text class="s" x="56" y="248">Sessions and one-time codes (uiauth.py)</text>
+  <text class="s" x="56" y="266">Downloads and the model list (downloads.py)</text>
+
+  <rect class="hot" x="480" y="185" width="320" height="90" rx="10"/>
+  <text class="h" x="496" y="210">Model traffic · /api/v1</text>
+  <text class="s" x="496" y="230">One forwarding function for every request:</text>
+  <text class="s" x="496" y="248">streams it unchanged, records it, and marks</text>
+  <text class="s" x="496" y="266">waiting, thinking or writing</text>
+
+  <rect class="grp" x="840" y="185" width="400" height="90" rx="10"/>
+  <text class="h" x="856" y="210">Gateway · gateway.py :13308</text>
+  <text class="s" x="856" y="230">OpenAI-style endpoints only, key always required</text>
+  <text class="s" x="856" y="248">Loopback, plus an HTTPS side when sharing is on</text>
+  <text class="s" x="856" y="266">The request recorder behind the Server page</text>
+
+  <rect class="grp" x="40" y="305" width="400" height="140" rx="10"/>
+  <text class="h" x="56" y="330">Agent runtime · agent.py</text>
+  <text class="s" x="56" y="350">Chats, and the job loop that runs each job's check</text>
+  <text class="m" x="56" y="372">workcopy.py   work copies, Changes, Apply</text>
+  <text class="m" x="56" y="390">folders.py    per-folder trust, Always allow</text>
+  <text class="m" x="56" y="408">projects.py · searchindex.py (SQLite FTS5)</text>
+  <text class="m" x="56" y="426">skills.py · pipkgs.py · filetypes.py</text>
+
+  <rect class="grp" x="480" y="305" width="320" height="140" rx="10"/>
+  <text class="h" x="496" y="330">Router · router.py</text>
+  <text class="s" x="496" y="350">Model name to running engine, making room first</text>
+  <text class="m" x="496" y="372">registry.py · provbase.py · providers/</text>
+  <text class="m" x="496" y="390">engines.py + engines.d/ (data only)</text>
+  <text class="m" x="496" y="408">scan.py · servers.py · custom.py</text>
+  <text class="m" x="496" y="426">llamaargs.py · provcheck.py</text>
+
+  <rect class="grp" x="840" y="305" width="400" height="140" rx="10"/>
+  <text class="h" x="856" y="330">Models and hardware</text>
+  <text class="s" x="856" y="350">One library for every model, and what fits where</text>
+  <text class="m" x="856" y="372">library.py · modelscan.py · hf.py · recs.py</text>
+  <text class="m" x="856" y="390">gguf.py · modelmeta.py   memory-fit estimate</text>
+  <text class="m" x="856" y="408">hardware.py   devices and live telemetry</text>
+  <text class="m" x="856" y="426">llamatune.py · tuning.py   llama-bench tuning</text>
+
+  <rect class="grp" x="40" y="475" width="400" height="145" rx="10"/>
+  <text class="h" x="56" y="500">Downloads and updates</text>
+  <text class="s" x="56" y="520">Each one checked against a pinned or published checksum</text>
+  <text class="m" x="56" y="542">llamacpp.py   llama.cpp builds, starts the router</text>
+  <text class="m" x="56" y="560">piup.py       newer Pi, tested before use</text>
+  <text class="m" x="56" y="578">updates.py    Shoggoth, and Update everything</text>
+  <text class="m" x="56" y="596">lightpanda.py the page reader, after a yes</text>
+
+  <rect class="grp" x="480" y="475" width="320" height="145" rx="10"/>
+  <text class="h" x="496" y="500">Speech</text>
+  <text class="s" x="496" y="520">Off until Enable Speech Mode</text>
+  <text class="m" x="496" y="542">speechmode.py  setup, voices, routes</text>
+  <text class="m" x="496" y="560">reads answers aloud; no input</text>
+  <text class="m" x="496" y="578">tts.py         read-aloud text rules</text>
+
+  <rect class="grp" x="840" y="475" width="400" height="145" rx="10"/>
+  <text class="h" x="856" y="500">Web search and page reading</text>
+  <text class="s" x="856" y="520">The agent's web_search and read_page tools;</text>
+  <text class="s" x="856" y="538">the approval gate asks before each one</text>
+  <text class="m" x="856" y="560">websearch.py  keyless sources, in parallel</text>
+  <text class="m" x="856" y="578">lightpanda.py local addresses refused</text>
+
+  <!-- processes beside it, and what it talks to -->
+  <rect class="kid" x="20" y="690" width="238" height="120" rx="10"/>
+  <text class="h" x="34" y="714">Pi, the agent</text>
+  <text class="s" x="34" y="734">One process per chat or job</text>
+  <text class="s" x="34" y="752">JSON lines over stdin/stdout</text>
+  <text class="s" x="34" y="770">shoggoth-gate.js asks first</text>
+  <text class="s" x="34" y="788">Calls models via /api/v1</text>
+
+  <rect class="kid" x="270" y="690" width="238" height="120" rx="10"/>
+  <text class="h" x="284" y="714">llama.cpp router</text>
+  <text class="s" x="284" y="734">llama-server, private port</text>
+  <text class="s" x="284" y="752">and key; one process per</text>
+  <text class="s" x="284" y="770">loaded model</text>
+  <text class="s" x="284" y="788">Started and stopped by Shoggoth</text>
+
+  <rect class="ext" x="520" y="690" width="238" height="120" rx="10"/>
+  <text class="h" x="534" y="714">Servers you connected</text>
+  <text class="s" x="534" y="734">Ollama, LM Studio, vLLM, …</text>
+  <text class="s" x="534" y="752">or a server online</text>
+  <text class="s" x="534" y="770">Used, never started, stopped</text>
+  <text class="s" x="534" y="788">or updated by Shoggoth</text>
+
+  <rect class="kid" x="770" y="690" width="238" height="120" rx="10"/>
+  <text class="h" x="784" y="714">Speech worker</text>
+  <text class="s" x="784" y="734">pocket-tts serve:</text>
+  <text class="s" x="784" y="752">reads answers aloud</text>
+  <text class="s" x="784" y="770">in six languages</text>
+  <text class="s" x="784" y="788">127.0.0.1 only</text>
+
+  <rect class="ext" x="1020" y="690" width="240" height="120" rx="10"/>
+  <text class="h" x="1034" y="714">The web</text>
+  <text class="s" x="1034" y="734">Lightpanda reads a page</text>
+  <text class="s" x="1034" y="752">OpenAlex, arXiv, Crossref,</text>
+  <text class="s" x="1034" y="770">PubMed, Wikipedia,</text>
+  <text class="s" x="1034" y="788">DuckDuckGo, …</text>
+
+  <rect class="dsk" x="20" y="840" width="1240" height="62" rx="10"/>
+  <text class="h" x="36" y="864">On disk</text>
+  <text class="s" x="36" y="886">~/.config/shoggoth: settings and keys (mode 600)  ·  ~/.local/share/shoggoth: chats, jobs, search index, skills, Pi, engines, speech  ·  the Models folder you chose</text>
+
+  <!-- arrows: who calls whom -->
+  <path class="c" d="M120 100V183" marker-end="url(#a)"/>
+  <path class="c" d="M400 100V183" marker-end="url(#a)"/>
+  <path class="c" d="M880 100V183" marker-end="url(#a)"/>
+  <path class="c" d="M1110 100V183" marker-end="url(#a)"/>
+  <text class="l" x="1118" y="124">HTTPS</text>
+  <path class="c" d="M240 275V303" marker-end="url(#a)"/>
+  <path class="c" d="M30 380V688" marker-end="url(#a)"/>
+  <text class="l" x="36" y="660">starts</text>
+
+  <!-- model traffic -->
+  <path class="mt" d="M440 230H478" marker-end="url(#m)"/>
+  <path class="mt" d="M840 230H802" marker-end="url(#m)"/>
+  <path class="mt" d="M640 275V303" marker-end="url(#m)"/>
+  <path class="mt" d="M480 410H460V688" marker-end="url(#m)"/>
+  <path class="mt" d="M800 410H820V665H700V688" marker-end="url(#m)"/>
+
+  <!-- downloads and starts -->
+  <path class="dl" d="M400 620V688" marker-end="url(#a)"/>
+  <path class="c" d="M790 620V688" marker-end="url(#a)"/>
+  <path class="c" d="M1140 620V688" marker-end="url(#a)"/>
+
+  <!-- legend -->
+  <path class="mt" d="M40 930H80"/><text class="l" x="88" y="934">Model traffic: chats, Pi and other apps all take this one path</text>
+  <path class="c" d="M460 930H500"/><text class="l" x="508" y="934">Calls or starts</text>
+  <path class="dl" d="M630 930H670"/><text class="l" x="678" y="934">Downloads and starts</text>
+  <rect x="830" y="922" width="14" height="14" rx="3" class="kid"/><text class="l" x="852" y="934">A process Shoggoth starts</text>
+  <rect x="1030" y="922" width="14" height="14" rx="3" class="ext"/><text class="l" x="1052" y="934">Outside Shoggoth</text>
+</svg>

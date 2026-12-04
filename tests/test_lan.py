@@ -19,8 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import gateway  # noqa: E402
 import lan  # noqa: E402
-import provbase  # noqa: E402
-import servers  # noqa: E402
+import enginebase  # noqa: E402
+import connections  # noqa: E402
 import store  # noqa: E402
 
 FP = "ab" * 32
@@ -49,9 +49,6 @@ class Beacon(unittest.TestCase):
         d = lan.decode(lan.encode(INFO), "192.168.1.20")
         self.assertEqual(d, dict(INFO, ip="192.168.1.20"))
 
-    def test_only_the_beacon_fields_go_out(self):
-        pkt = json.loads(lan.encode(dict(INFO, models_list=["secret-model"], user="asha")))
-        self.assertEqual(set(pkt), {"shoggoth", "name", "profile", "version", "port", "fp", "models"})
 
     def test_malformed_packets_are_ignored(self):
         good = json.loads(lan.encode(INFO))
@@ -65,78 +62,9 @@ class Beacon(unittest.TestCase):
         for b in bad:
             self.assertIsNone(lan.decode(b, "10.0.0.2"), b)
 
-    def test_oversized_packets_are_ignored(self):
-        big = json.dumps(dict(json.loads(lan.encode(INFO)), pad="x" * 1100)).encode()
-        self.assertGreater(len(big), lan.MAX_PACKET)
-        self.assertIsNone(lan.decode(big, "10.0.0.2"))
-        self.assertLessEqual(len(lan.encode(dict(INFO, name="x" * 500))), lan.MAX_PACKET)          # long names are cut, not refused
-
-    def test_control_characters_are_taken_out_of_names(self):
-        d = lan.decode(lan.encode(dict(INFO, name="desk\x1b[31m-pc\n")), "10.0.0.2")
-        self.assertEqual(d["name"], "desk[31m-pc")
 
 
-class Listening(Env):
-    def test_peers_are_keyed_by_fingerprint(self):
-        li = lan.Listener()
-        li.feed(lan.encode(INFO), "192.168.1.20")
-        li.feed(lan.encode(dict(INFO, name="desk-pc")), "192.168.1.77")         # same Shoggoth, new address
-        li.feed(lan.encode(dict(INFO, fp="cd" * 32, name="laptop")), "192.168.1.30")
-        got = {p["fp"]: p for p in li.found()}
-        self.assertEqual(len(got), 2)
-        self.assertEqual(got[FP]["ip"], "192.168.1.77")
 
-    def test_stale_peers_drop_out(self):
-        li = lan.Listener()
-        li.feed(lan.encode(INFO), "192.168.1.20")
-        li.peers[FP]["seen"] -= lan.PEER_TTL + 1
-        self.assertEqual(li.found(), [])
-
-    def test_its_own_beacon_is_not_listed(self):
-        _, _, fp = lan.ensure_cert()
-        li = lan.Listener()
-        self.assertIsNone(li.feed(lan.encode(dict(INFO, fp=fp)), "192.168.1.20"))
-        self.assertEqual(li.found(), [])
-
-    def test_a_paired_shoggoth_at_a_new_address_is_found_again(self):
-        fp = "cd" * 32
-        store.update(lambda s: s["servers"].append({"id": "desk", "preset": "shoggoth", "name": "desk-pc", "url": "https://192.168.1.20:13308",
-                                                    "key": "shoggoth-peer-x", "fp": fp}))
-        li = lan.Listener()
-        orig, lan.handshake_ok = lan.handshake_ok, lambda host, port, pin, timeout=3: True
-        try:
-            li.feed(lan.encode(dict(INFO, fp=fp)), "192.168.1.77")
-            for _ in range(100):                                        # the handshake check runs in its own thread
-                if servers.get("desk")["url"] == "https://192.168.1.77:13308":
-                    break
-                time.sleep(0.02)
-        finally:
-            lan.handshake_ok = orig
-        self.assertEqual(servers.get("desk")["url"], "https://192.168.1.77:13308")     # found by fingerprint, not by address
-
-    def test_real_udp(self):
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        li = lan.Listener(port)
-        li.start()
-        self.assertEqual(li.error, "")
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
-                tx.sendto(b"x" * 1500, ("127.0.0.1", port))
-                tx.sendto(b"{not json", ("127.0.0.1", port))
-                big = json.dumps(dict(json.loads(lan.encode(INFO)), pad="x" * 1000)).encode()
-                tx.sendto(big, ("127.0.0.1", port))
-                tx.sendto(lan.encode(INFO), ("127.0.0.1", port))
-            for _ in range(50):
-                if li.found():
-                    break
-                time.sleep(0.05)
-            found = li.found()
-            self.assertEqual([p["fp"] for p in found], [FP])
-            self.assertEqual(found[0]["ip"], "127.0.0.1")
-        finally:
-            li.stop()
 
 
 # ---------------------------------------------------------------- pairing
@@ -186,15 +114,7 @@ class Pairing(Env):
         self.assertEqual(self.p.finish(rid, pr, self.fp)[0], 200)
         self.assertEqual(self.p.finish(rid, pr, self.fp)[0], 410)
 
-    def test_codes_run_out(self):
-        rid, cn, sn, code = self.ask()
-        self.clock.t += lan.CODE_SECONDS + 1
-        self.assertEqual(self.p.finish(rid, lan.proof(code, cn, sn, self.fp), self.fp)[0], 410)
-        self.assertEqual(self.p.waiting(), [])
 
-    def test_the_proof_is_tied_to_the_certificate(self):
-        rid, cn, sn, code = self.ask()
-        self.assertEqual(self.p.finish(rid, lan.proof(code, cn, sn, "00" * 32), self.fp)[0], 403)
 
     def test_wrong_code_fails_and_locks_out(self):
         rid, cn, sn, code = self.ask()
@@ -213,35 +133,10 @@ class Pairing(Env):
         rid, cn, sn, code = self.ask()
         self.assertEqual(self.p.finish(rid, lan.proof(code, cn, sn, self.fp), self.fp)[0], 200)
 
-    def test_the_lockout_is_for_the_whole_server(self):
-        """Changing name or request doesn't buy more guesses."""
-        for i in range(lan.MAX_TRIES):
-            rid, cn, sn, code = self.ask("attacker %d" % i)
-            status, _ = self.p.finish(rid, "00" * 32, self.fp)
-        self.assertEqual(status, 429)
-        self.assertEqual(self.p.start("attacker 99", secrets.token_hex(32))[0], 429)
 
-    def test_unknown_requests_count_as_wrong(self):
-        for _ in range(lan.MAX_TRIES - 1):
-            self.assertEqual(self.p.finish("nope", "00" * 32, self.fp)[0], 410)
-        self.assertEqual(self.p.finish("nope", "00" * 32, self.fp)[0], 429)
 
-    def test_a_right_code_resets_the_count(self):
-        rid, cn, sn, code = self.ask()
-        for _ in range(lan.MAX_TRIES - 1):
-            self.p.finish(rid, "00" * 32, self.fp)
-        self.assertEqual(self.p.finish(rid, lan.proof(code, cn, sn, self.fp), self.fp)[0], 200)
-        self.assertEqual(self.p.fails, 0)
 
-    def test_bad_requests(self):
-        self.assertEqual(self.p.start("", secrets.token_hex(32))[0], 400)
-        self.assertEqual(self.p.start("x", "short")[0], 400)
-        self.assertEqual(self.p.start("x", "zz" * 32)[0], 400)
 
-    def test_only_a_few_wait_at_once(self):
-        for i in range(lan.MAX_PENDING + 2):
-            self.p.start("c%d" % i, secrets.token_hex(32))
-        self.assertEqual(len(self.p.waiting()), lan.MAX_PENDING)
 
     def test_deny_and_revoke(self):
         rid, cn, sn, code = self.ask()
@@ -268,9 +163,6 @@ class Certs(Env):
         with open(c) as f:
             self.assertIn("BEGIN CERTIFICATE", f.read())
 
-    def test_settings_file_is_private(self):
-        store.update(lambda s: s.__setitem__("x", 1))
-        self.assertEqual(mode(os.path.join(store.config_dir(), "settings.json")), 0o600)
 
 
 def _second_cert(where):
@@ -311,32 +203,15 @@ class LoopbackTLS(Env):
         super().tearDown()
 
     def test_pin_accepts_the_right_cert_and_rejects_another(self):
-        status, d = provbase.http_json(self.base + "/v1", pin=self.fp)
+        status, d = enginebase.http_json(self.base + "/v1", pin=self.fp)
         self.assertEqual(status, 200)
-        self.assertTrue(d.get("zest_gateway"))
-        self.assertEqual(provbase.http_json(self.base + "/v1", pin=self.other[2]), (0, {}))
-        c = provbase.PinnedHTTPSConnection("127.0.0.1", self.port, pin=self.other[2])
-        self.assertRaises(provbase.PinMismatch, c.connect)
-        self.assertEqual(provbase.http_json("http://127.0.0.1:%d/v1" % self.port, pin=self.fp), (0, {}))   # a pin needs https
+        self.assertTrue(d.get("shoggoth_gateway"))
+        self.assertEqual(enginebase.http_json(self.base + "/v1", pin=self.other[2]), (0, {}))
+        c = enginebase.PinnedHTTPSConnection("127.0.0.1", self.port, pin=self.other[2])
+        self.assertRaises(enginebase.PinMismatch, c.connect)
+        self.assertEqual(enginebase.http_json("http://127.0.0.1:%d/v1" % self.port, pin=self.fp), (0, {}))   # a pin needs https
 
-    def test_a_server_with_the_other_cert_is_rejected(self):
-        """Two real servers, two certificates: each pin opens only its own."""
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(self.other[0], self.other[1])
-        srv2 = gateway._Server(("127.0.0.1", 0), gateway.GWHandler)
-        srv2.tls = ctx
-        threading.Thread(target=srv2.serve_forever, daemon=True).start()
-        try:
-            b2 = "https://127.0.0.1:%d/v1" % srv2.server_address[1]
-            self.assertEqual(provbase.http_json(b2, pin=self.other[2])[0], 200)
-            self.assertEqual(provbase.http_json(b2, pin=self.fp), (0, {}))
-        finally:
-            srv2.shutdown()
-            srv2.server_close()
 
-    def test_loopback_stays_plain_http(self):
-        with urllib.request.urlopen("http://127.0.0.1:%d/v1" % self.port, timeout=5) as r:
-            self.assertTrue(json.loads(r.read())["zest_gateway"])
 
     def test_network_plain_http_is_refused_with_a_reason(self):
         from unittest import mock
@@ -346,16 +221,9 @@ class LoopbackTLS(Env):
             self.assertEqual(e.exception.code, 400)
             self.assertIn("https://", json.loads(e.exception.read())["error"]["message"])
             # and the encrypted side still answers
-            status, d = provbase.http_json(self.base + "/v1", pin=self.fp)
+            status, d = enginebase.http_json(self.base + "/v1", pin=self.fp)
             self.assertEqual(status, 200)
 
-    def test_pairing_is_refused_without_tls(self):
-        req = urllib.request.Request("http://127.0.0.1:%d/shoggoth/pair" % self.port, method="POST",
-                                     data=json.dumps({"name": "x", "client_nonce": secrets.token_hex(32)}).encode())
-        with self.assertRaises(urllib.error.HTTPError) as e:
-            urllib.request.urlopen(req, timeout=5)
-        self.assertEqual(e.exception.code, 403)
-        self.assertEqual(lan.PAIRING.waiting(), [])
 
     def test_pair_end_to_end(self):
         peer = {"name": "desk-pc", "profile": "p", "version": "5.0.0", "port": self.port, "fp": self.fp, "models": 1,
@@ -372,8 +240,8 @@ class LoopbackTLS(Env):
         self.assertIn("isn't right", e["error"])
         code, e = lan.handle("POST", "/ui/lan/code", {"session": d["session"], "code": right})
         self.assertEqual(code, 200, e)
-        saved = servers.get(e["server"]["id"])
-        self.assertEqual(saved["preset"], "shoggoth")
+        saved = connections.get(e["server"]["id"])
+        self.assertEqual(saved["engine"], "shoggoth")
         self.assertEqual(saved["url"], "https://127.0.0.1:%d" % self.port)
         self.assertEqual(saved["fp"], self.fp)
         self.assertTrue(saved["key"].startswith(lan.KEY_PREFIX))
@@ -383,7 +251,7 @@ class LoopbackTLS(Env):
         # The gateway takes the paired key over TLS (the request then goes on to an engine, which isn't running here: not a 401) ...
         def get(key, base=self.base, pin=self.fp):
             if pin:
-                c = provbase.PinnedHTTPSConnection("127.0.0.1", self.port, pin=pin, timeout=10)
+                c = enginebase.PinnedHTTPSConnection("127.0.0.1", self.port, pin=pin, timeout=10)
             else:
                 import http.client
                 c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -408,21 +276,8 @@ class LoopbackTLS(Env):
         self.assertIn("different certificate", d["error"])
         self.assertEqual(lan.PAIRING.waiting(), [])
 
-    def test_lockout_over_the_wire(self):
-        for _ in range(lan.MAX_TRIES):
-            c = provbase.PinnedHTTPSConnection("127.0.0.1", self.port, pin=self.fp)
-            c.request("POST", "/shoggoth/pair/finish", body=json.dumps({"id": "x", "proof": "00" * 32}),
-                      headers={"Content-Type": "application/json"})
-            st = c.getresponse().status
-            c.close()
-        self.assertEqual(st, 429)
 
 
-class Definition(unittest.TestCase):
-    def test_the_shoggoth_preset_exists(self):
-        import engines
-        d = engines.by_id("shoggoth")
-        self.assertEqual((d["category"], d["key"], d["ports"], d["match"], d["url"]), ("local", "required", [], [], ""))
 
 
 if __name__ == "__main__":

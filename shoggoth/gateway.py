@@ -22,21 +22,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 import lan
-import provbase
+import enginebase
 import recs
 import router
 import store
 
+# One piece of a path after models/, audio/ or images/: letters, digits and the few marks model ids use (org/name:Q4_K_M, name@1.5+).
+# No %, no backslash and no empty piece, so nothing can be hidden in it. Dot-only pieces ("." and "..") are refused by safe_path().
+_SEG = r"[A-Za-z0-9_.:@+-]+"
+_REST = r"%s(?:/%s)*" % (_SEG, _SEG)
 # What counts as "a request worth showing" (polling for health or the model list is not).
-GEMINI_NATIVE = r"v1beta/models/[^?:]+:(?:stream)?[gG]enerateContent"       # Google's own format; the model is in the path
-INFER = re.compile(r"^/(v1/(chat/completions|completions|embeddings|responses|messages|reranking|audio/.+|images/.+)|%s)$" % GEMINI_NATIVE)
+GEMINI_NATIVE = r"v1beta/models/[A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]+)*:(?:stream)?[gG]enerateContent"   # Google's own format; the model is in the path
+INFER = re.compile(r"^/(v1/(chat/completions|completions|embeddings|responses|messages|reranking|audio/%s|images/%s)|%s)$" % (_REST, _REST, GEMINI_NATIVE))
 # What the gateway will forward at all. Pulling, deleting, installing and changing settings are never reachable.
-ALLOW = re.compile(r"^/(v1/(models(/.+)?|health|load|unload|chat/completions|completions|embeddings|responses|messages|"
-                   r"reranking|audio/.+|images/.+)|%s)$" % GEMINI_NATIVE)
-GEMINI_PATH = re.compile(r"^/v1beta/models/([^?:]+):((?:stream)?[gG]enerateContent)$")
+ALLOW = re.compile(r"^/(v1/(models(/%s)?|health|load|unload|chat/completions|completions|embeddings|responses|messages|"
+                   r"reranking|audio/%s|images/%s)|%s)$" % (_REST, _REST, _REST, GEMINI_NATIVE))
+GEMINI_PATH = re.compile(r"^/v1beta/models/([A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]+)*):((?:stream)?[gG]enerateContent)$")
 GOOGLE_HOSTS = ("googleapis.com",)                                   # a 429 from these is Gemini's free limit
 GEMINI_LIMIT = "Gemini's free limit is used up for now"
 MAX_KEEP = 300
+MAX_BODY = 64_000_000          # the largest request a keyed app may send (audio uploads are big)
+MAX_PAIRING_BODY = 64_000      # pairing happens before there is a key, so it only gets a small allowance
+MAX_CONNECTIONS = 64           # connections served at once; more are turned away with a 503
 MAX_TEXT = 6000
 
 
@@ -44,6 +51,17 @@ def norm(path):
     """/api/v1/x and /v1/x are the same thing; query strings don't matter for matching."""
     p = urlparse(path).path
     return p[4:] if p.startswith("/api/") else p
+
+
+def safe_path(path):
+    """False for any request path that could climb out of the endpoint it names once an engine tidies it up: dot segments, encoded dots,
+    slashes or backslashes, doubled slashes, or anything that isn't a plain path. Only the part before the query is looked at."""
+    raw = path.split("?", 1)[0].split("#", 1)[0]
+    if not raw.startswith("/") or "\\" in raw or "//" in raw or ";" in raw:
+        return False
+    if re.search(r"%(2e|2f|5c)", raw, re.I):
+        return False
+    return all(seg not in (".", "..") for seg in raw.split("/"))
 
 
 # ---------------------------------------------------------------- who is asking
@@ -56,7 +74,7 @@ _GENERIC = [
 
 
 def app_name(headers):
-    forced = headers.get("X-Shoggoth-App") or headers.get("X-Zest-App") or headers.get("X-Title")
+    forced = headers.get("X-Shoggoth-App") or headers.get("X-Title")
     if forced:
         return re.sub(r"[^\w .+\-]", "", forced)[:32] or "Unknown app"
     ua = (headers.get("User-Agent") or "").strip()
@@ -172,7 +190,7 @@ class Recorder:
                             "tps": round(chars / 4 / dt, 1) if dt >= 1 and chars >= 20 else None})
         return out
 
-    def last_speed(self, source="zest", model=None):
+    def last_speed(self, source="shoggoth", model=None):
         """The newest finished request from `source`: {id, tps, pps, tokens, exact}. `tps` is llama.cpp's own figure when it sent one
         (`exact`), otherwise tokens over the time between the first token and the end, which still beats counting characters."""
         with self.lock:
@@ -190,8 +208,8 @@ class Recorder:
 REC = Recorder()
 
 
-def _provider_busy(pid):
-    """Is an app's request being answered by provider `pid`? The router asks before it stops an engine to make room."""
+def _engine_busy(pid):
+    """Is an app's request being answered by engine `pid`? The router asks before it stops an engine to make room."""
     for model in REC.models_in_flight():
         p, _ = router.resolve(model)
         if p is not None and p.id == pid:
@@ -199,7 +217,7 @@ def _provider_busy(pid):
     return False
 
 
-router.busy_checks.append(_provider_busy)
+router.busy_checks.append(_engine_busy)
 
 
 class Tap:
@@ -386,27 +404,29 @@ def _split(url):
 
 
 def _plan(path, body):
-    """Where a request should go: {scheme, host, port, key, path, body, error, who, kind}. Every model goes to the provider that serves it, found
+    """Where a request should go: {scheme, host, port, key, path, body, error, who, kind}. Every model goes to the engine that serves it, found
     through the registry (starting it, and freeing what would fight it, first); a request with no model Shoggoth knows goes to the default
-    provider. `who` is the name to use in an error; `kind` is the wire format: chat, messages, responses or gemini."""
+    engine. `who` is the name to use in an error; `kind` is the wire format: chat, messages, responses or gemini."""
     p, query = norm(path), urlparse(path).query
+    if not safe_path(path):
+        return {"key": "", "path": path, "body": body, "error": "That address isn't one Shoggoth will pass on.", "who": "Shoggoth", "kind": "chat"}
     gm = GEMINI_PATH.match(p)
     kind = "gemini" if gm else "messages" if p == "/v1/messages" else "responses" if p.startswith("/v1/responses") else "chat"
     model = describe(body, path)[0]
     out = {"key": "", "path": path, "body": body, "error": None, "who": "The model's engine", "kind": kind}
-    provider, mid, known = None, model, False
+    engine, mid, known = None, model, False
     if model and INFER.match(p):
-        provider, mid = router.resolve(model)
-        known = provider is not None and router.known(model)
+        engine, mid = router.resolve(model)
+        known = engine is not None and router.known(model)
     if not known:
-        provider, mid = router.default_provider(), model            # not a chat model Shoggoth knows: the default provider decides
-    out["who"] = getattr(provider, "name", "") or out["who"]
+        engine, mid = router.default_engine(), model            # not a chat model Shoggoth knows: the default engine decides
+    out["who"] = getattr(engine, "name", "") or out["who"]
     try:
-        ep = router.route(model) if known else (provider.endpoint() if provider else None)
-    except provbase.ProviderError as e:
+        ep = router.route(model) if known else (engine.endpoint() if engine else None)
+    except enginebase.EngineError as e:
         return dict(out, error=str(e))
     if not ep or not ep.get("base_url"):
-        return dict(out, error="%s isn't running, so there is nothing to send that to." % (out["who"] if provider else "No engine"))
+        return dict(out, error="%s isn't running, so there is nothing to send that to." % (out["who"] if engine else "No engine"))
     out["scheme"], out["host"], out["port"], base = _split(ep["base_url"])
     out["key"] = ep.get("key") or ""
     out["pin"] = ep.get("pin") or ""                                   # another Shoggoth: its certificate's fingerprint (lan.py)
@@ -423,14 +443,6 @@ def _plan(path, body):
         except (ValueError, TypeError):
             pass
     return out
-
-
-def _route(path, body):
-    """(scheme, host, port, key, path, body, error) for a request: see _plan."""
-    r = _plan(path, body)
-    if r["error"]:
-        return "http", "", 0, "", path, body, r["error"]
-    return r["scheme"], r["host"], r["port"], r["key"], r["path"], r["body"], None
 
 
 def _shoggoth_marks():
@@ -459,14 +471,14 @@ def _mark_models(items, marks):
 
 def _models_for_apps(h):
     """GET /v1/models for other apps: the default engine's list plus the models other engines can serve. Returns True when answered."""
-    dflt = router.default_provider()
+    dflt = router.default_engine()
     try:
         ep = dflt.endpoint() if dflt else None
     except Exception:  # noqa: BLE001 - an engine that can't say where it is has no list to give
         ep = None
     if not ep or not ep.get("base_url"):
         return False
-    status, d = provbase.http_json(ep["base_url"].rstrip("/") + "/models", ep.get("key") or "", timeout=15)
+    status, d = enginebase.http_json(ep["base_url"].rstrip("/") + "/models", ep.get("key") or "", timeout=15)
     if status != 200 or not isinstance(d, dict) or not isinstance(d.get("data"), list):
         return False
     d["data"] += [{"id": m["id"], "object": "model", "created": 0, "owned_by": m["engine"]} for m in router.chat_models() if m["engine"] != getattr(dflt, "id", "")]
@@ -476,7 +488,7 @@ def _models_for_apps(h):
 
 
 def _auth_headers(kind, key, inbound):
-    """Headers for the upstream request. The caller's own key (for Shoggoth's door) is never passed on; the provider's key is added in the
+    """Headers for the upstream request. The caller's own key (for Shoggoth's door) is never passed on; the engine's key is added in the
     form its format uses. Anthropic's version and beta headers are passed on as the caller sent them."""
     h = {k: v for k, v in inbound.items() if k in ("content-type", "accept")}
     if kind == "gemini":
@@ -507,7 +519,7 @@ def _error_text(raw):
 
 
 def relay(h, method, path, body, rec=None, capture=False, merge_models=False):
-    """Send the request to whichever provider serves the model and stream the answer back through handler `h`."""
+    """Send the request to whichever engine serves the model and stream the answer back through handler `h`."""
     if merge_models and method == "GET" and re.match(r"^/v1/models/?$", norm(path)) and _models_for_apps(h):
         return
     r = _plan(path, body)
@@ -520,7 +532,7 @@ def relay(h, method, path, body, rec=None, capture=False, merge_models=False):
         return h.send_json({"error": {"message": r["error"], "type": "model_unavailable"}}, 503)
     headers = _auth_headers(r["kind"], r["key"], {k.lower(): v for k, v in h.headers.items()})
     if r.get("pin") and r["scheme"] == "https":                       # pinned: a different certificate fails before anything is sent
-        conn = provbase.PinnedHTTPSConnection(r["host"], r["port"], pin=r["pin"], timeout=900)
+        conn = enginebase.PinnedHTTPSConnection(r["host"], r["port"], pin=r["pin"], timeout=900)
     else:
         conn = (http.client.HTTPSConnection if r["scheme"] == "https" else http.client.HTTPConnection)(r["host"], r["port"], timeout=900)
     tap = Tap(rec, capture) if rec else None
@@ -589,6 +601,8 @@ def describe(body, path=None):
 # From the network the gateway speaks HTTPS only (5.0 dropped plain HTTP there). Plain HTTP is still served to this computer.
 CONFIG = {"key": "", "capture": False}
 # What a plain-HTTP request from another device gets instead of a dropped connection, so the person sees what to change.
+BUSY_BODY = b'{"error": {"message": "Shoggoth is busy with other connections. Try again in a moment."}}'
+BUSY = b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: close\r\nRetry-After: 2\r\nContent-Length: %d\r\n\r\n%s"
 PLAIN_REFUSED = (b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s")
 PLAIN_REFUSED_BODY = (b'{"error": {"message": "Shoggoth only accepts encrypted connections from the network. Change the address in your app '
                       b'from http:// to https:// and trust the certificate Shoggoth shows on its Server page."}}')
@@ -596,6 +610,9 @@ PLAIN_REFUSED_BODY = (b'{"error": {"message": "Shoggoth only accepts encrypted c
 
 class GWHandler(BaseHTTPRequestHandler):
     server_version = "ShoggothGateway"
+    # How long a client may stall while sending its request before the connection is dropped. It covers reading only: while an answer
+    # is streaming back, _serve() lifts it, because a model can think for minutes without writing anything.
+    timeout = 30
 
     def log_message(self, *a):
         pass
@@ -614,7 +631,7 @@ class GWHandler(BaseHTTPRequestHandler):
     def cors(self):
         # A web page can only call this if it also knows the key, so open CORS is safe and lets browser-based UIs work.
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Api-Key, X-Goog-Api-Key, Anthropic-Version, Anthropic-Beta, X-Title, X-Shoggoth-App, X-Zest-App")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Api-Key, X-Goog-Api-Key, Anthropic-Version, Anthropic-Beta, X-Title, X-Shoggoth-App")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
     def do_OPTIONS(self):
@@ -634,15 +651,25 @@ class GWHandler(BaseHTTPRequestHandler):
         return self.peer is not None
 
     def handle_any(self):
+        """Everything is decided from the request line and headers first; the body is only read once we know it is wanted, so a stranger
+        with no key can't make Shoggoth hold a big buffer. Any early answer closes the connection, since the unread body would otherwise
+        be mistaken for the next request."""
+        keep_alive = not self.close_connection        # what the client asked for; early answers override it
+        self.close_connection = True
+        raw_ok = safe_path(self.path)
         p = norm(self.path)
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 64_000_000:
-            return self.send_json({"error": {"message": "That request is too large."}}, 413)
-        body = self.rfile.read(n) if n else None
-        if p in ("/", "/v1", "/v1/"):
-            return self.send_json({"zest_gateway": True, "message": "Point your app's base URL at /v1 and use your Shoggoth key."})
-        if p.startswith("/shoggoth/"):                                  # pairing (lan.py): TLS only, no key yet
+        try:
+            n = max(0, int(self.headers.get("Content-Length") or 0))
+        except ValueError:
+            return self.send_json({"error": {"message": "That request is malformed."}}, 400)
+        if raw_ok and p in ("/", "/v1", "/v1/"):
+            return self.send_json({"shoggoth_gateway": True, "message": "Point your app's base URL at /v1 and use your Shoggoth key."})
+        if raw_ok and p.startswith("/shoggoth/"):                      # pairing (lan.py): TLS only, no key yet, so only small bodies
+            if n > MAX_PAIRING_BODY:
+                return self.send_json({"error": {"message": "That request is too large."}}, 413)
+            body = self._read_body(n)
             code, obj = lan.serve_peer(self.command, p, body, self.client_address[0], isinstance(self.connection, ssl.SSLSocket))
+            self.close_connection = not keep_alive
             return self.send_json(obj, code)
         app = app_name(self.headers)
         if not self.key_ok():
@@ -651,24 +678,30 @@ class GWHandler(BaseHTTPRequestHandler):
             Tap(r, False).finish(401)
             return self.send_json({"error": {"message": "Missing or wrong API key. Copy it from Shoggoth's Server page.",
                                              "type": "invalid_api_key"}}, 401, {"WWW-Authenticate": "Bearer"})
-        if not ALLOW.match(p):
+        if not raw_ok or not ALLOW.match(p):
             return self.send_json({"error": {"message": "This door only serves the OpenAI-style /v1 endpoints for chatting."}}, 404)
+        if n > MAX_BODY:
+            return self.send_json({"error": {"message": "That request is too large."}}, 413)
+        body = self._read_body(n)
+        self.close_connection = not keep_alive
+        self.connection.settimeout(None)       # the request is in; a slow model must not be cut off while the answer streams back
+        try:
+            return self._serve(app, p, body)
+        finally:
+            try:
+                self.connection.settimeout(self.timeout)
+            except OSError:
+                pass
+
+    def _read_body(self, n):
+        return self.rfile.read(n) if n else None
+
+    def _serve(self, app, p, body):
         if self.peer:
             app = self.peer["name"]
-        if p == "/v1/audio/transcriptions" and self.command == "POST":    # speech to text runs in Shoggoth's own whisper.cpp (speech.py)
-            import speech
-            rec = REC.start(app, "app", self.command, p, "whisper", False, self.client_address[0])
-            code, ctype, payload = speech.openai_transcriptions(body or b"", self.headers)
-            Tap(rec, False).finish(code)
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-            return
-        if p == "/v1/audio/speech" and self.command == "POST":            # read aloud runs in Piper (tts.py)
+        if p == "/v1/audio/speech" and self.command == "POST":            # read aloud: Pocket TTS, in speech mode (tts.py)
             import tts
-            rec = REC.start(app, "app", self.command, p, "piper", False, self.client_address[0])
+            rec = REC.start(app, "app", self.command, p, "pocket-tts", False, self.client_address[0])
             code, ctype, payload = tts.openai_speech(body or b"", self.headers)
             Tap(rec, False).finish(code)
             self.send_response(code)
@@ -692,6 +725,33 @@ class _Server(ThreadingHTTPServer):
     is answered with TLS; plain HTTP is served to this computer only; from the network it gets a short reply saying to use https://."""
     tls = None
     daemon_threads = True
+    max_connections = MAX_CONNECTIONS
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._slots = threading.BoundedSemaphore(self.max_connections)
+
+    def process_request(self, request, client_address):
+        """One thread per connection, but never more than max_connections at once: past that, say so at once and hang up."""
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.settimeout(1)
+                request.sendall(BUSY % (len(BUSY_BODY), BUSY_BODY))
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def finish_request(self, request, client_address):
         if self.tls is not None:

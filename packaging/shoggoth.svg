@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
-  <!-- Shoggoth: many eyes on the old Zest lemon tile. Fixed colours, so it looks the same on every desktop. -->
+  <!-- Shoggoth: many eyes on a lemon tile. Fixed colours, so it looks the same on every desktop. -->
   <rect x="2" y="2" width="60" height="60" rx="14" fill="#f7d916"/>
   <rect x="7" y="3.2" width="50" height="1.4" rx=".7" fill="#fff" fill-opacity=".45"/>
   <!-- a lumpy body that spills off the bottom of the tile, with tendrils, so it never reads as a skull -->

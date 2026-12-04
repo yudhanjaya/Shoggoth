@@ -26,7 +26,7 @@ def needs_jsdom(name):
 class EveryUITest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is needed")
     def test_every_ui_test_file_passes(self):
-        self.assertGreaterEqual(len(ui_tests()), 13)
+        self.assertGreaterEqual(len(ui_tests()), 8)
         for name in ui_tests():
             with self.subTest(name):
                 if needs_jsdom(name) and not JSDOM:

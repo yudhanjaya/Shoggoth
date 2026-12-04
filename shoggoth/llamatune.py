@@ -14,7 +14,6 @@ import subprocess
 import threading
 import time
 
-import llamaargs
 import llamacpp
 import store
 
@@ -50,48 +49,20 @@ def _save_results(d):
     os.replace(tmp, _path())
 
 
-# Tuning records left by the 4.x Lemonade tuner. Its `applied` holds Lemonade's own option names (a `llamacpp_args` string and
-# the backend/device it used), not the llama-server preset keys a 5.x record holds, so it can't be undone through presets.ini.
-LEMONADE_KEYS = ("llamacpp_args", "llamacpp_backend", "llamacpp_device")
-LEMONADE_UNDO = "Made by Lemonade, before the move to llama.cpp. Shoggoth can't undo it here: tune the model again to replace it."
+# Tuning records from before Shoggoth 5 hold other option names (a `llamacpp_args` string and the backend/device it used), not the
+# llama-server preset keys a current record holds, so they can't be undone through presets.ini.
+OLD_KEYS = ("llamacpp_args", "llamacpp_backend", "llamacpp_device")
+OLD_UNDO = "Made by an older version of Shoggoth. Shoggoth can't undo it here: tune the model again to replace it."
 
 
-def written_by_lemonade(res):
-    """True for a tuning.json entry the 4.x Lemonade tuner wrote, so nothing here treats its options as preset keys."""
+def is_old_record(res):
+    """True for a tuning.json entry an older Shoggoth wrote, so nothing here treats its options as preset keys."""
     if not isinstance(res, dict):
         return False
-    if str(res.get("engine") or "").lower() == "lemonade":
-        return True
     applied = res.get("applied")
     if applied and not isinstance(applied, dict):
-        return True                      # not the {preset key: value} shape a 5.x record holds
-    return isinstance(applied, dict) and any(k in applied for k in LEMONADE_KEYS)
-
-
-# ---------------------------------------------------------------- editing llama-server arguments
-def set_flag(tokens, names, value):
-    """Remove every spelling of a flag from the token list (with its value), then add `names[0] value` unless value is None."""
-    out, i = [], 0
-    while i < len(tokens):
-        if tokens[i] in names:
-            i += 2 if i + 1 < len(tokens) and not tokens[i + 1].startswith("-") else 1
-            continue
-        out.append(tokens[i])
-        i += 1
-    if value is not None:
-        out += [names[0], str(value)]
-    return out
-
-
-def get_flag(tokens, names):
-    for i, t in enumerate(tokens):
-        if t in names and i + 1 < len(tokens):
-            return tokens[i + 1]
-    return None
-
-
-def join_args(tokens):
-    return " ".join(llamaargs.lem_quote(t) or t for t in tokens)
+        return True                      # not the {preset key: value} shape a current record holds
+    return isinstance(applied, dict) and any(k in applied for k in OLD_KEYS)
 
 
 # ---------------------------------------------------------------- the model's flags (llama-server preset keys)
@@ -417,8 +388,8 @@ def rollback(model):
     res = r.get(model)
     if not res or not isinstance(res, dict) or not res.get("applied"):
         return False, "There is no tuning to undo for that model."
-    if written_by_lemonade(res):
-        return False, LEMONADE_UNDO
+    if is_old_record(res):
+        return False, OLD_UNDO
     before = res.get("saved_before") or {}
     try:
         _apply_to_presets(model, {k: before.get(k) for k in res["applied"]})
@@ -445,19 +416,3 @@ def test_speed(model, job, repeats=3):
     modelmeta.update(model, speed=res)
     return res
 
-
-def headroom_args(model):
-    """The model's own preset flags as a llama-server argument string, plus `--fit on --fit-target <MiB>` so `gb` of every card stays free for
-    the system; None when no headroom is set for the model. llama.cpp only fits layers itself when -ngl is not pinned: a pinned
-    n-gpu-layers (say, a tuned one) stays as `-ngl` and wins over the fit. Used on load; a tune measures the model as it is."""
-    import modelmeta
-    gb = modelmeta.headroom_gb(model)
-    if not gb:
-        return None
-    tokens = []
-    for k, v in saved(model).items():
-        if k in ("model", "mmproj") or v is None:
-            continue
-        tokens += ["--" + k, str(v)]
-    tokens = set_flag(set_flag(tokens, ("--fit", "-fit"), "on"), ("--fit-target", "-fitt"), int(gb * 1024))
-    return join_args(tokens)
