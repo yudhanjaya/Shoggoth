@@ -10,6 +10,8 @@
 
 # Run local AI on Linux
 
+Created by: @yudhanjaya, Claude Sonnet 5.5, Claude Opus 5.5, Deepseek 4.1
+
 Shoggoth is a Linux application for local AI models. Local AI can require many tools, configuration choices, and technical terms. Shoggoth provides a single interface for models, chat, jobs, skills, and monitoring. 
 
 With Shoggoth, you can:
