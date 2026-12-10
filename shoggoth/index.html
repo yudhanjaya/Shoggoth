@@ -2676,6 +2676,10 @@ function spShow(){
 
 /* ---- the page ---- */
 function spCard(st){
+  if(st.unsupported && !st.enabled && !st.busy) return `<div class="spstatus">
+    <span class="big">${ICON.spk}</span>
+    <span class="t"><b>Speech isn't available here</b><span>${esc(st.unsupported)}</span></span>
+  </div>`;
   const setup = st.busy || (!st.enabled && st.error && (st.steps || []).length);   // a failed setup keeps its checklist
   if(setup){
     const title = st.busy ? "Getting speech ready" : "Setup didn't finish";
@@ -4590,6 +4594,7 @@ function wSpeechRow(){
     return {opt: true, s: "working", t: "Setting up speech", x: (now ? now.label : "Getting ready") + (all ? ` · ${spSize(got)} of ${spSize(all)}` : ""), pct: all ? Math.round(100 * got / all) : null};
   }
   if(st.enabled) return {opt: true, s: "done", t: "Speech is ready", x: `Shoggoth can read answers aloud in ${langs}.`};
+  if(st.unsupported) return {opt: true, s: "done", t: "Speech isn't available here", x: st.unsupported};
   if(st.error) return {opt: true, s: "problem", t: "Shoggoth could not set up speech", x: st.error, a: [["Open Speech", "go:speech", true]]};
   if(st.auto_tried) return {opt: true, s: "done", t: "Speech is off", x: "Turn it on under Speech at any time.", a: [["Open Speech", "go:speech"]]};
   return {opt: true, s: "working", t: "Setting up speech", x: "Starting…"};

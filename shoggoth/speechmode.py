@@ -21,6 +21,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -99,6 +100,44 @@ def pocket_log_path():
 def _arch():
     kind = platform.machine().lower()
     return "aarch64" if kind in ("aarch64", "arm64") else "x86_64" if kind in ("x86_64", "amd64") else kind
+
+
+# What Pocket TTS's x86 build needs. Its matrix code (xn_gemm) ships only an x86-64-v3 path and calls it without checking, so a
+# processor without these dies with an illegal instruction the first time it speaks, and prints nothing (issue #55).
+X86_V3 = ("avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "abm", "movbe")
+
+
+def _cpuinfo():
+    """(model name, set of feature flags) from /proc/cpuinfo, or ("", None) when it can't be read."""
+    try:
+        with open("/proc/cpuinfo") as f:
+            text = f.read()
+    except OSError:
+        return "", None
+    name, flags = "", None
+    for line in text.splitlines():
+        k, _, v = line.partition(":")
+        k = k.strip()
+        if k == "model name" and not name:
+            name = " ".join(v.split())
+        elif k == "flags" and flags is None:
+            flags = set(v.split())
+    return name, flags
+
+
+def cpu_problem(info=None):
+    """A sentence saying why Pocket TTS can't run on this processor, or "" when it can (or Shoggoth can't tell)."""
+    if _arch() != "x86_64":
+        return ""
+    name, flags = info if info is not None else _cpuinfo()
+    if flags is None:
+        return ""
+    missing = [f for f in X86_V3 if f not in flags]
+    if not missing:
+        return ""
+    return ("Speech can't run on this computer. Pocket TTS needs a processor with AVX2 and FMA. Intel added them in 2013 "
+            "(Haswell, and Xeon E5 v3), and AMD in 2015. %s doesn't have them."
+            % (name or "This computer's processor"))
 
 
 # ---------------------------------------------------------------- settings
@@ -311,6 +350,9 @@ def _action_lang(code):
                     raise RuntimeError("Download cancelled.")
                 step["bytes"] = min(max(0, _dir_bytes(hf_home()) - before), step["total"])
                 time.sleep(0.5)
+            if proc.returncode == -signal.SIGILL:
+                raise RuntimeError(cpu_problem() or "Pocket TTS stopped with an illegal instruction. This computer's processor "
+                                   "lacks something Pocket TTS needs, such as AVX2 or FMA.")
             if proc.returncode != 0 or not lang_ready(code):
                 raise RuntimeError("Pocket TTS couldn't fetch the %s voice model. %s"
                                    % (language_entry(code)["english"], _log_tail(pocket_log_path())))
@@ -395,6 +437,11 @@ def start_enable(lang=None, voice=None, auto=False):
         if auto_tried() or enabled():
             return False
         store.update(lambda st: st.setdefault("speechmode", {}).update(auto_tried=True))
+    why = cpu_problem()
+    if why:                                  # nothing is downloaded for a program that can't run here
+        if auto:
+            return False
+        raise SpeechModeError(why, 400)
     if lang is not None:
         _check_lang(str(lang))
     if voice is not None:
@@ -772,4 +819,4 @@ def status():
             "answers": c["answers"], "speed": c["speed"],
             "steps": [dict(s) for s in _setup["steps"]], "busy": busy(), "error": _setup["error"],
             "download_size": _download_size(c["out_lang"]), "running": running(), "auto_tried": auto_tried(),
-            "runs_on": "Runs on the processor", "disk": disk()}
+            "runs_on": "Runs on the processor", "disk": disk(), "unsupported": cpu_problem()}

@@ -243,6 +243,60 @@ class Steps(Profile):
                 speechmode.start_enable(**kw)
 
 
+class OldProcessor(Profile):
+    """Issue #55: Pocket TTS's x86 build needs AVX2 and FMA. Without them it dies on its first word and says nothing."""
+    SANDY = ("Intel(R) Xeon(R) CPU E5-2680 0 @ 2.70GHz", {"sse4_2", "avx", "popcnt", "aes"})
+    HASWELL = ("Intel(R) Core(TM) i7-4770", set(speechmode.X86_V3) | {"sse4_2"})
+
+    def on_x86(self, info):
+        return [mock.patch.object(speechmode, "_arch", return_value="x86_64"), mock.patch.object(speechmode, "_cpuinfo", return_value=info)]
+
+    def test_it_names_the_processor_and_what_it_lacks(self):
+        with self.on_x86(self.SANDY)[0]:
+            why = speechmode.cpu_problem(self.SANDY)
+        self.assertIn("AVX2", why)
+        self.assertIn("E5-2680", why)
+
+    def test_a_newer_processor_or_an_unreadable_one_is_fine(self):
+        with self.on_x86(self.HASWELL)[0]:
+            self.assertEqual(speechmode.cpu_problem(self.HASWELL), "")
+            self.assertEqual(speechmode.cpu_problem(("", None)), "")
+        with mock.patch.object(speechmode, "_arch", return_value="aarch64"):
+            self.assertEqual(speechmode.cpu_problem(self.SANDY), "")
+
+    def test_nothing_is_downloaded_and_the_page_is_told(self):
+        ps = self.on_x86(self.SANDY)
+        for p in ps:
+            p.start()
+        try:
+            with mock.patch.object(speechmode, "_run_steps") as run:
+                self.assertFalse(speechmode.start_enable(auto=True))
+                with self.assertRaises(speechmode.SpeechModeError) as e:
+                    speechmode.start_enable()
+                run.assert_not_called()
+            self.assertEqual(e.exception.status, 400)
+            self.assertIn("AVX2", speechmode.status()["unsupported"])
+        finally:
+            for p in ps:
+                p.stop()
+
+    def test_an_illegal_instruction_is_explained(self):
+        fake = os.path.join(self.tmp.name, "pocket-tts")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\nkill -ILL $$\n")
+        os.chmod(fake, 0o755)
+        ps = self.on_x86(self.SANDY) + [mock.patch.object(speechmode, "pocket_path", return_value=fake)]
+        for p in ps:
+            p.start()
+        try:
+            with self.assertRaises(RuntimeError) as e:
+                speechmode._action_lang("en")(threading.Event(), {"bytes": 0, "total": 1})
+            self.assertIn("AVX2", str(e.exception))
+        finally:
+            for p in ps:
+                p.stop()
+
+
 class Doors(Profile):
 
     def test_say_refuses_while_off(self):
