@@ -57,7 +57,7 @@ import websearch   # noqa: E402
 import updates      # noqa: E402
 from util import cached, invalidate   # noqa: E402
 
-VERSION = "5.0.0"
+VERSION = "5.0.1"
 hf.VERSION = VERSION          # Hugging Face sees User-Agent: Shoggoth/<version>
 websearch.VERSION = VERSION   # the research APIs see User-Agent: Shoggoth/<version>
 _last_ping = {"t": None}
