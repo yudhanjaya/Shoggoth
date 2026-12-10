@@ -155,6 +155,56 @@ class AsAnEngine(Env):
 
 
 
+class ContextWindow(Env):
+    """Each server's models carry a context window: what the server says, else what the person typed, else 128k."""
+    def provider(self, entry):
+        return connections.Connection(entry, enginebase.Context(settings=lambda pid: {}))
+
+    def test_it_reads_the_window_wherever_an_engine_puts_it(self):
+        for m, want in (({"meta": {"n_ctx": 4096}}, 4096), ({"max_model_len": 8192}, 8192), ({"context_length": 65536}, 65536),
+                        ({"max_context_length": 32768}, 32768), ({"meta": {"n_ctx_train": 262144}}, 262144), ({}, 0),
+                        ({"context_length": True}, 0)):
+            self.assertEqual(connections.ctx_of(m), want, m)
+
+    def test_the_server_says(self):
+        url, stop = fake_server(models=("m1",), meta={"n_ctx": 16384})
+        try:
+            m = self.provider(connections.add("ollama", url)).chat_models()[0]
+            self.assertEqual((m["ctx"], m["ctx_from"]), (16384, "engine"))
+        finally:
+            stop()
+
+    def test_a_silent_server_is_assumed_128k(self):
+        url, stop = fake_server(models=("m1",))
+        try:
+            m = self.provider(connections.add("ollama", url)).chat_models()[0]
+            self.assertEqual((m["ctx"], m["ctx_from"]), (131072, "assumed"))
+        finally:
+            stop()
+
+    def test_the_typed_window_beats_the_assumption(self):
+        url, stop = fake_server(models=("m1",))
+        try:
+            m = self.provider(connections.add("ollama", url, extra={"ctx": 8192})).chat_models()[0]
+            self.assertEqual((m["ctx"], m["ctx_from"]), (8192, "set"))
+        finally:
+            stop()
+
+    def test_a_chat_cannot_resize_a_server(self):
+        p = self.provider({"id": "ollama", "url": "http://127.0.0.1:1", "name": "x"})
+        self.assertEqual(p.spec["capabilities"]["context"], "fixed")
+
+    def test_the_engines_page_shows_it(self):
+        import scan
+        url, stop = fake_server(models=("m1", "m2"), meta={"n_ctx": 4096})
+        try:
+            connections.add("ollama", url)
+            src = scan._state(connections.all()[0], [])
+            self.assertEqual([(i["ctx"], i["ctx_from"]) for i in src["items"]], [(4096, "engine"), (4096, "engine")])
+        finally:
+            stop()
+
+
 class Routes(Env):
     def setUp(self):
         super().setUp()

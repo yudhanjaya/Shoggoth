@@ -1491,6 +1491,7 @@ svg.gl{width:1.2em;height:1.2em;vertical-align:-.25em;stroke:currentColor;fill:n
 .srcstrip .snip .grow{flex:1 1 240px;min-width:0}
 .srcstrip .snip .btn{min-height:32px;padding:0 12px}
 .srcstrip .snip .srcacts{display:flex;gap:8px;flex-wrap:wrap}
+.srcstrip .snip .srcleave{flex:none}
 .srcstrip .srcadd{border-style:dashed}
 .ptform{display:flex;gap:8px;flex-wrap:wrap}.ptform input{flex:1 1 280px;min-width:0;font-family:var(--mono)}
 .ptacts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
@@ -3823,6 +3824,13 @@ function srcCount(s){
   if(s.state === "offline" && n) return `${n} model${n === 1 ? "" : "s"}, not answering`;
   return `${n} model${n === 1 ? "" : "s"}`;
 }
+/* How much each of a source's models can remember: "128k context", or a range when they differ. "assumed" when the server didn't say. */
+function srcCtx(s){
+  const its = (s.items || []).filter(i => i.ctx); if(!its.length) return "";
+  const ns = its.map(i => i.ctx), lo = Math.min(...ns), hi = Math.max(...ns);
+  const said = its.every(i => i.ctx_from === "assumed") ? " (assumed: the server doesn't say)" : "";
+  return esc((lo === hi ? fmtTok(lo) : fmtTok(lo) + " to " + fmtTok(hi)) + " context" + said);
+}
 /* One source's line: what it is, where it is, how it is doing, and what can be done with it. */
 function srcLine(s){
   const [word, cls] = srcState(s.state), own = !!s.own;
@@ -3830,11 +3838,13 @@ function srcLine(s){
   const acts = own ? `<button class="btn" data-src="engines">Settings</button>`
     : `<button class="btn" data-src="remove" data-id="${esc(s.id)}">Remove</button>`;
   const url = s.url ? `<span class="mono">${esc(s.url)}</span>` : "";
-  const leave = s.leaves_computer ? `<span class="pkleave">Leaves your computer</span>` : "";
+  const leave = s.leaves_computer ? `<span class="chip warn srcleave" title="Messages sent to these models go to ${esc(s.name || s.id)}.">Leaves your computer</span>` : "";
+  const ctx = srcCtx(s);
   return `<div class="snip ${own ? "own" : ""} ${['offline','off'].includes(s.state) ? "off" : ""}" data-sid="${esc(s.id)}">
     <b>${esc(own ? (s.label || "llama.cpp (on this computer)") : (s.name || s.id))}</b>
     <span class="chip ${cls === "ok" ? "ok" : cls === "warn" ? "warn" : ""}">${esc(word)}</span>
-    <span class="grow">${esc(srcCount(s))}${url ? " · " + url : ""}${version ? ` <span class="mono">${esc(version)}</span>` : ""}${leave}</span>
+    <span class="grow">${esc(srcCount(s))}${ctx ? " · " + ctx : ""}${url ? " · " + url : ""}${version ? ` <span class="mono">${esc(version)}</span>` : ""}</span>
+    ${leave}
     <span class="srcacts">${acts}</span>
     ${s.error ? `<div class="note-bad" style="flex:1 0 100%">${esc(s.error)}</div>` : ""}
     ${s.hint && !own ? `<p class="help" style="flex:1 0 100%;margin:0">${esc(s.hint)}</p>` : ""}</div>`;
@@ -4709,10 +4719,12 @@ function engUpdateRow(p){
   return `<div class="erow"><span class="stat-dot ok"></span><span>Up to date</span><button class="btn ghost" data-eng="check" data-id="${esc(p.id)}">Check again</button></div>`;
 }
 function engConnCard(p){                 // a server the person connected: Shoggoth uses it and never starts or stops it
+  const src = ((LIB.src || {}).sources || []).find(s => s.id === p.id) || {}, ctx = srcCtx(src);
+  const leave = src.leaves_computer ? `<span class="chip warn" title="Messages sent to these models go to ${esc(p.name)}.">Leaves your computer</span>` : "";
   const ms = p.models || [], state = p.needs_key ? `<span><b>Needs a key.</b> The server answered, but it needs an API key. Remove the server. Connect it again with the key.</span>`
-    : (p.running || []).length ? `<span><b>Answering</b> · ${ms.length ? ms.length + (ms.length === 1 ? " model: " : " models: ") + esc(ms.slice(0, 6).join(", ")) + (ms.length > 6 ? "…" : "") : "no models loaded right now"}</span>`
+    : (p.running || []).length ? `<span><b>Answering</b> · ${ms.length ? ms.length + (ms.length === 1 ? " model: " : " models: ") + esc(ms.slice(0, 6).join(", ")) + (ms.length > 6 ? "…" : "") : "no models loaded right now"}${ctx ? " · " + ctx : ""}</span>`
     : `<span><b>Not answering right now.</b> Start it yourself. Shoggoth does not start connected servers.</span>`;
-  return `<section class="panel engine" data-pid="${esc(p.id)}"><div class="ehead"><span class="engic">${ART.engine("radio")}</span><h3>${esc(p.name)}</h3><span class="chip">Connected by you</span><span class="grow"></span><button class="btn" data-eng="srvremove" data-id="${esc(p.id)}">Remove</button></div>
+  return `<section class="panel engine" data-pid="${esc(p.id)}"><div class="ehead"><span class="engic">${ART.engine("radio")}</span><h3>${esc(p.name)}</h3><span class="chip">Connected by you</span>${leave}<span class="grow"></span><button class="btn" data-eng="srvremove" data-id="${esc(p.id)}">Remove</button></div>
     <p class="help mono wrapany">${esc(p.url || "")}</p>
     <div class="estat">${state}</div></section>`;
 }
@@ -6925,12 +6937,25 @@ function pkNote(m){
 }
 const PK_ICONS = {tools: '<svg class="i pkico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6l4 4-7 7H7v-4z"/></svg>',
   vision: '<svg class="i pkico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></svg>'};
+/* Where a model's context number comes from, said in full on hover and on the chat bar. */
+function ctxWhy(m){
+  const who = m.source_name || "The server";
+  if(m.ctx_from === "engine") return `${who} says this model holds ${fmtTok(m.ctx)} tokens.`;
+  if(m.ctx_from === "set") return `You set ${fmtTok(m.ctx)} tokens when you connected ${who}.`;
+  if(m.ctx_from === "assumed") return `${who} doesn't say how much this model holds, so Shoggoth assumes ${fmtTok(m.ctx)} tokens.`;
+  return `This model holds ${fmtTok(m.ctx)} tokens.`;
+}
 function pkRow(m, off){
   const pi = recPick(m.id), no = m.fit === "no";
   const ico = (m.tools ? PK_ICONS.tools : "") + (m.vision ? PK_ICONS.vision : "");
   return `<button type="button" class="pkrow ${off ? "off" : ""}" role="option" data-id="${esc(m.id)}" aria-selected="${m.id === cwBarModel()}" ${no || off ? 'aria-disabled="true"' : ""}>
     <span class="pkdot ${m.live ? "on" : ""}" aria-hidden="true"></span><span class="pkmain"><b>${esc(m.title)}${pi ? ` <span class="chip">${esc(pi.label)}</span>` : ""}</b><span class="pkmeta">${off ? "Not answering right now" : pkNote(m)}</span></span>
-    ${m.ctx ? `<span class="pkctx">${fmtTok(m.ctx)}</span>` : ""}${ico}</button>`;
+    ${m.ctx ? `<span class="pkctx" title="${esc(ctxWhy(m))}">${fmtTok(m.ctx)}${m.ctx_from === "assumed" ? "?" : ""}</span>` : ""}${ico}</button>`;
+}
+/* The name of the server a model runs on when that is not Shoggoth's own llama.cpp, else "". Shoggoth can't load or unload it. */
+function pkAway(m){
+  const g = m && m.source && m.source !== "llamacpp" ? (S.pk.groups || []).find(x => x.id === m.source) || {kind: "engine"} : null;
+  return g && g.kind !== "builtin" ? g.name || m.source_name || m.source : "";
 }
 function pkRender(){
   const pop = $("#mbpop"), cur = cwBarModel(), ms = S.ms || {};
@@ -6945,7 +6970,7 @@ function pkRender(){
   if(found.length) html += `<div class="pkfound"><b>Found running</b>${found.map(f => `<div class="line"><span>${esc(f.name)} on ${esc(String(f.port))}</span><button class="btn" type="button" data-pk="connect" data-port="${esc(String(f.port))}" data-url="${esc(f.url || "")}">${f.needs_key ? "Add key…" : "Connect"}</button></div>`).join("")}</div>`;
   html += `<div class="pkfoot"><button type="button" class="btn ghost" data-pk="hookup">Hook up something else…</button><button type="button" class="btn ghost" data-pk="models">Models</button></div>`;
   if(!pkModels().length) html = '<div class="pkhead"><span>No model downloaded yet.</span></div>' + html;
-  const foot = [ms.loaded ? '<button type="button" class="btn ghost" data-pk="free">Unload</button>' : "", ms.loaded && ms.loaded === cur ? '<button type="button" class="btn ghost" data-pk="again" title="Load it again, so settings you saved for this model take effect">Load it again</button>' : ""].join("");
+  const foot = pkAway(pkFind(cur)) ? "" : [ms.loaded ? '<button type="button" class="btn ghost" data-pk="free">Unload</button>' : "", ms.loaded && ms.loaded === cur ? '<button type="button" class="btn ghost" data-pk="again" title="Load it again, so settings you saved for this model take effect">Load it again</button>' : ""].join("");
   pop.innerHTML = html + (foot.replace(/<[^>]*>/g, "").trim() ? `<div class="pkfoot">${foot}</div>` : "");
 }
 function pkOpen(open){
@@ -6991,10 +7016,10 @@ function cwModelBar(){
   const models = pkModels(), cur = cwBarModel(), m = pkFind(cur), ms = S.ms || {}, cfg = ms.chat_ctx ?? "auto";
   const isJob = (cwFind(CW.id) || {}).isJob;
   const selC = cwEl("mbctx");
-  const sig = JSON.stringify([cfg, m && m.ctx_fixed, m && m.ctx, ms.auto_ctx]);
+  const sig = JSON.stringify([cfg, m && m.ctx_fixed, m && m.ctx, m && m.ctx_from, ms.auto_ctx]);
   if(bar._sig !== sig){
     bar._sig = sig;
-    if(m && m.ctx_fixed) selC.innerHTML = `<option value="fixed">${fmtTok(m.ctx)}</option>`;
+    if(m && m.ctx_fixed) selC.innerHTML = `<option value="fixed">${fmtTok(m.ctx)}${m.ctx_from === "assumed" ? " (assumed)" : ""}</option>`;
     else if(cfg === "auto") selC.innerHTML = `<option value="auto">${autoCtxWord(ms)}</option>` +
       BAR_CTX.map(n => `<option value="${n}">${fmtTok(n)}</option>`).join("");
     else{ const opts = BAR_CTX.includes(cfg) ? BAR_CTX : BAR_CTX.concat([cfg]).sort((a, b) => a - b);
@@ -7003,18 +7028,20 @@ function cwModelBar(){
   if(document.activeElement !== selC) selC.value = m && m.ctx_fixed ? "fixed" : (cfg === "auto" ? "auto" : String(cfg));
   const loadingId = S.loadingModel || (ms.loading && ms.loading.model), loading = !!loadingId, here = !!cur && ms.loaded === cur;
   const busy = !!CW.running || loading || !cur;
-  $("#mbdot").className = "mdot " + (loading ? "busy" : here ? "on" : "");
   $("#mbname").textContent = m ? m.title : "Select a model";
-  $("#mbtier").textContent = m && m.tier ? (PK_TIER[m.tier][0].replace(" models", "")) : "";
+  const away = pkAway(m);
+  $("#mbdot").className = "mdot " + (loading ? "busy" : here || (away && m.live) ? "on" : "");
+  $("#mbtier").textContent = [m && m.tier ? PK_TIER[m.tier][0].replace(" models", "") : "", away ? "on " + away : ""].filter(Boolean).join(" · ");
   const pb = $("#mbpick"); pb.disabled = !!isJob || CW.running || loading;
   pb.title = isJob ? "A job keeps the model that it started with." : CW.running ? "Wait until it finishes the answer." : loading ? "Getting a model ready…" : "Select a model";
   selC.disabled = busy || !!(m && m.ctx_fixed);
-  selC.title = m && m.ctx_fixed ? "This model decides how much it can remember." : "How much of the conversation the model can keep in its context. Automatic gives each model the most that fits.";
+  selC.title = m && m.ctx_fixed ? (m.ctx_from ? ctxWhy(m) + " The server sets it, so a chat can't ask for another." : "This model decides how much it can remember.") : "How much of the conversation the model can keep in its context. Automatic gives each model the most that fits.";
   const st = $("#mbstate");
   if(loading) st.textContent = (S.loadSteps[S.loadSteps.length - 1]) || "Getting ready…";
   else if(!models.length) st.textContent = "Download a model from Models to start.";
   else if(CW.running) st.textContent = "Answering…";
   /* the memory select already says how much it remembers; only a difference needs words */
+  else if(away && m.live) st.textContent = `Ready · runs on ${away}`;
   else if(here) st.textContent = ms.ctx && !(m && m.ctx_fixed) && ms.ctx < cfg ? `Ready · on ${fmtTok(ms.ctx)} until you next send` : "Ready";
   else if(ms.loaded) st.textContent = "Another model is in memory. Shoggoth frees that model first.";
   else st.textContent = "Starts when you send a message" + (m && m.start && !m.live && m.start_s >= 45 ? ` · ${m.start.toLowerCase()}` : "");
@@ -7022,8 +7049,8 @@ function cwModelBar(){
   if(S.engNote && !ms.loaded && !loading) st.textContent = S.engNote;
   else if(S.spText && (here || CW.running) && !loading) st.textContent += " · " + S.spText;
   st.title = st.textContent; $("#mbdot").title = st.textContent;
-  const fr = $("#mbfree"); fr.hidden = !ms.loaded || loading || !!CW.running;   // it can't unload mid-answer, so it steps aside
-  const ld = $("#mbload"); ld.hidden = !cur || here || loading || !!CW.running || !!(m && m.fit === "no");
+  const fr = $("#mbfree"); fr.hidden = !ms.loaded || !!away || loading || !!CW.running;   // it can't unload mid-answer, so it steps aside
+  const ld = $("#mbload"); ld.hidden = !cur || here || !!away || loading || !!CW.running || !!(m && m.fit === "no");
   leaveChip(m);
   // the progress card: what Shoggoth is doing while it gets a model ready
   const card = $("#mbcard");

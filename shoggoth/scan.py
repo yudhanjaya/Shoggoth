@@ -225,11 +225,7 @@ def identify(defs, port, comm, cmd, fetch, cwd=""):
 
 
 def _ctx_of(m):
-    meta = m.get("meta") if isinstance(m.get("meta"), dict) else {}
-    for v in (meta.get("n_ctx"), m.get("max_model_len"), m.get("context_length"), m.get("context_window")):
-        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
-            return v
-    return 0
+    return connections.ctx_of(m)
 
 
 SPEECH_WORDS = {"whisper", "parakeet", "kokoro", "tts", "asr", "stt", "piper", "bark", "xtts", "canary", "moonshine", "voxtral", "sensevoice",
@@ -409,13 +405,16 @@ def _state(entry, defs, ctx_by_model=None):
     host = (urllib.parse.urlsplit(entry["url"]).hostname or "").lower()
     cloud = d.get("category") == "hosted"
     state = "needs_key" if r["needs_key"] else "ready" if r["reachable"] else "offline"
-    ids = list(r["models"]) if state != "offline" else list((_known.get(entry["id"]) or {}).get("ids") or [])
+    before = _known.get(entry["id"]) or {}
+    ids = list(r["models"]) if state != "offline" else list(before.get("ids") or [])
+    said = dict(r.get("ctx") or {}, **(ctx_by_model or {})) if state != "offline" else dict(before.get("ctx") or {})
     with _lock:
-        _known[entry["id"]] = {"ids": ids, "state": state, "at": time.time()}
+        _known[entry["id"]] = {"ids": ids, "ctx": said, "state": state, "at": time.time()}
     fallback = int(entry.get("ctx") or 0)
     items = _items(ids, entry["id"], False, (), fallback, "offline" if state == "offline" else "available")
-    for it in items:
-        it["ctx"] = (ctx_by_model or {}).get(it["model"]) or fallback
+    for it in items:                    # what the server says, else what the person typed, else the 128k Shoggoth assumes
+        it["ctx"] = said.get(it["model"]) or fallback or connections.DEFAULT_CTX
+        it["ctx_from"] = "engine" if said.get(it["model"]) else "set" if fallback else "assumed"
     return {"id": entry["id"], "kind": "cloud" if cloud else "shoggoth" if entry.get("engine") == "shoggoth" else "engine",
             "name": entry.get("name") or entry["id"], "engine": entry.get("engine", ""),
             "url": entry["url"], "state": state, "models": len(ids), "items": items,

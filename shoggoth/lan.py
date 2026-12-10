@@ -638,6 +638,12 @@ def save_server(peer, key):
         e["fp"] = peer["fp"]
         out.append(e)
     store.update(put)
+    connections._forget_caches()                 # the chat menu and Pi see the paired Shoggoth's models now, not after a restart
+    try:
+        import scan
+        scan.forget()
+    except Exception:  # noqa: BLE001 - the next scan finds it anyway
+        pass
     return {"id": out[0]["id"], "name": out[0]["name"], "url": out[0]["url"]}
 
 

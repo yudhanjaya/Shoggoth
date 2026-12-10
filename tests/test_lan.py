@@ -22,6 +22,7 @@ import lan  # noqa: E402
 import enginebase  # noqa: E402
 import connections  # noqa: E402
 import store  # noqa: E402
+import registry  # noqa: E402
 
 FP = "ab" * 32
 INFO = {"name": "desk-pc", "profile": "0123456789ab", "version": "5.0.0", "port": 13308, "fp": FP, "models": 3}
@@ -229,6 +230,7 @@ class LoopbackTLS(Env):
         peer = {"name": "desk-pc", "profile": "p", "version": "5.0.0", "port": self.port, "fp": self.fp, "models": 1,
                 "ip": "127.0.0.1", "seen": time.time()}
         lan.LISTENER.peers[self.fp] = peer                     # as if its beacon had arrived (our own would be filtered out)
+        registry.reload()                                      # the engine list as it stood before pairing
         code, d = lan.handle("POST", "/ui/lan/pair", {"fp": self.fp})
         self.assertEqual(code, 200, d)
         waiting = lan.PAIRING.waiting()
@@ -241,6 +243,7 @@ class LoopbackTLS(Env):
         code, e = lan.handle("POST", "/ui/lan/code", {"session": d["session"], "code": right})
         self.assertEqual(code, 200, e)
         saved = connections.get(e["server"]["id"])
+        self.assertIn(saved["id"], registry.default().engines)         # the chat menu has it at once, not after a restart
         self.assertEqual(saved["engine"], "shoggoth")
         self.assertEqual(saved["url"], "https://127.0.0.1:%d" % self.port)
         self.assertEqual(saved["fp"], self.fp)

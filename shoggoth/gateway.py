@@ -449,7 +449,8 @@ def _shoggoth_marks():
     """{model id: {"fit", "loaded", "title"}} from the engine picker, so an app can see whether a model fits this computer and is loaded now."""
     try:
         import library
-        return {m["id"]: {"fit": m["fit"], "loaded": m["live"], "title": m.get("title") or m["id"]} for m in library.picker(30)["models"]}
+        return {m["id"]: {"fit": m["fit"], "loaded": m["live"], "title": m.get("title") or m["id"], "ctx": m.get("ctx") or 0}
+                for m in library.picker(30)["models"]}
     except Exception:  # noqa: BLE001 - a model list without these notes is still a useful answer
         return {}
 
@@ -466,7 +467,27 @@ def _mark_models(items, marks):
         m.setdefault("title", known.get("title") or mid)
         if known:
             m["shoggoth"] = {"fit": known["fit"], "loaded": known["loaded"]}
+        ctx = known.get("ctx") or _preset_ctx(mid)
+        if ctx and not m.get("context_length"):
+            m["context_length"] = ctx          # what another Shoggoth (or any app) reads as the model's context window
     return items
+
+
+def _preset_ctx(mid):
+    """The context llama.cpp starts this model with: its own presets section, else the file's defaults, else Shoggoth's. 0 when the
+    model isn't llama.cpp's."""
+    try:
+        import llamacpp
+        presets = llamacpp.read_presets()
+        if mid not in presets:
+            return 0
+        for sec in (presets.get(mid) or {}, presets.get("*") or {}, llamacpp.DEFAULTS):
+            v = str(sec.get("ctx-size") or "")
+            if v.isdigit() and int(v) > 0:
+                return int(v)
+    except Exception:  # noqa: BLE001 - a list without the number is still a list
+        pass
+    return 0
 
 
 def _models_for_apps(h):

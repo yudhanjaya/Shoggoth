@@ -157,3 +157,11 @@ class Timeout(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModelContext(unittest.TestCase):
+    """Another Shoggoth reads each model's context window from this one's /v1/models."""
+    def test_known_models_say_their_window(self):
+        items = [{"id": "a"}, {"id": "b", "context_length": 999}, {"id": "c"}]
+        gateway._mark_models(items, {"a": {"fit": "fits", "loaded": True, "title": "A", "ctx": 65536}, "b": {"fit": "fits", "loaded": False, "title": "B", "ctx": 1}})
+        self.assertEqual([m.get("context_length") for m in items], [65536, 999, None])

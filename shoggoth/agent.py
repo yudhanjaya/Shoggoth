@@ -328,7 +328,7 @@ def _provider_map(models, default, ctx=0):
             url, key = ep.get("base_url", ""), ep.get("key", name)
         entries = []
         for m in ms:
-            window = m["ctx"] if router.fixed_ctx(m["id"]) else (ctx if (ctx and m["id"] == default) else min(m["ctx"], DEFAULT_CTX))
+            window = m["ctx"] if router.fixed_ctx(m["id"]) else (ctx if (ctx and m["id"] == default) else min(m["ctx"] or DEFAULT_CTX, DEFAULT_CTX))
             e = _pi_model(dict(m, id=m["pi_model"]), window)
             api = model_api(m)
             e["api"] = api                                       # per model: one service can speak three formats

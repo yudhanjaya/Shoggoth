@@ -33,7 +33,7 @@ WITH_TOOL = "Call the tool shoggoth_time with no arguments, then stop."
 TOOL = {"name": "shoggoth_time", "description": "Tells the time on the computer that runs the model.",
         "schema": {"type": "object", "properties": {}, "required": []}}
 FORMATS = ("openai-completions", "anthropic-messages", "openai-responses", "ollama-native", "google-generative-ai")
-DEFAULT_CTX = 32768
+DEFAULT_CTX = 131072        # 128k, when the person doesn't say and the server doesn't either
 MAX_NAME = 60
 NAME_RE = re.compile(r"[^a-z0-9]+")
 

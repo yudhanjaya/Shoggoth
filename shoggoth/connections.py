@@ -188,6 +188,22 @@ def _gemini_models(key, timeout=1.5):
     return status, [{"id": n, "ctx": ctx.get(n, 0)} for n in engines.gemini_chat_models(d)]
 
 
+DEFAULT_CTX = 131072          # 128k: the context Shoggoth assumes for a server's model when the server doesn't say
+
+
+def ctx_of(m):
+    """The context window a model listing states, in tokens, or 0. Engines say it in different places: llama.cpp's meta.n_ctx, vLLM's
+    max_model_len, LM Studio's max_context_length, OpenRouter's and Shoggoth's own context_length."""
+    if not isinstance(m, dict):
+        return 0
+    meta = m.get("meta") if isinstance(m.get("meta"), dict) else {}
+    for v in (meta.get("n_ctx"), m.get("max_model_len"), m.get("context_length"), m.get("max_context_length"), m.get("context_window"),
+              m.get("loaded_context_length"), meta.get("n_ctx_train")):
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            return v
+    return 0
+
+
 def list_models(url, key="", pin=None, timeout=1.5, api=""):
     """(status, [{id, ctx}]) from a saved address. status 0 means it didn't answer. `api` is the wire format its models speak
     (see engines.APIS plus "ollama-native"); empty guesses from the address. Every format Shoggoth speaks lists its models at
@@ -204,8 +220,7 @@ def list_models(url, key="", pin=None, timeout=1.5, api=""):
     if status == 200:
         for m in ((d or {}).get("data") or []):
             if isinstance(m, dict) and m.get("id"):
-                ctx = ((m.get("meta") or {}).get("n_ctx") if isinstance(m.get("meta"), dict) else 0) or 0
-                out.append({"id": str(m["id"]), "ctx": int(ctx) if str(ctx).isdigit() else 0})
+                out.append({"id": str(m["id"]), "ctx": ctx_of(m)})
     return status, out
 
 
@@ -214,9 +229,10 @@ def probe(url, key="", pin=None, api=""):
     try:
         base = normalise(url)
     except ValueError:
-        return {"reachable": False, "needs_key": False, "models": []}
+        return {"reachable": False, "needs_key": False, "models": [], "ctx": {}}
     status, ms = list_models(base, key, pin, api=api)
-    return {"reachable": status != 0, "needs_key": status in (401, 403), "models": [m["id"] for m in ms] if status == 200 else []}
+    return {"reachable": status != 0, "needs_key": status in (401, 403), "models": [m["id"] for m in ms] if status == 200 else [],
+            "ctx": {m["id"]: m["ctx"] for m in ms if m.get("ctx")} if status == 200 else {}}
 
 
 def is_local(url):
@@ -300,7 +316,8 @@ class Connection(enginebase.GenericEngine):
 
     def __init__(self, entry, ctx):
         spec = {"id": entry["id"], "name": entry.get("name") or entry["id"], "api_version": 1, "tier": "", "run": {"mode": "external"},
-                "endpoint": {"base_url": api_base(entry["url"])}, "memory": {"group": ""}}
+                "endpoint": {"base_url": api_base(entry["url"])}, "memory": {"group": ""},
+                "capabilities": {"context": "fixed"}}          # the server sets its own window; a chat can't ask it for another
         super().__init__(spec, "", ctx)
         self._url = entry["url"]
         self._seen = (0.0, [], 0)
@@ -317,7 +334,8 @@ class Connection(enginebase.GenericEngine):
             return v
         e = self._entry()
         status, ms = list_models(e["url"], e.get("key", ""), e.get("fp"), api=e.get("api", ""))
-        out = [dict(m, port=0, owner="yours", ctx=m.get("ctx") or e.get("ctx") or 0) for m in ms] if status == 200 else []
+        out = [dict(m, port=0, owner="yours", ctx=m.get("ctx") or _number(e.get("ctx")) or DEFAULT_CTX,
+                    ctx_from="engine" if m.get("ctx") else "set" if _number(e.get("ctx")) else "assumed") for m in ms] if status == 200 else []
         self._seen = (time.time(), out, status)
         return out
 
@@ -331,6 +349,12 @@ class Connection(enginebase.GenericEngine):
 
     def models(self):
         return self._models()
+
+    def chat_models(self):
+        """What the server lists, each with its context window and where that number came from (`ctx_from`): the engine said it
+        ("engine"), the person typed it when connecting ("set"), or Shoggoth assumed 128k ("assumed")."""
+        return [{"id": m["id"], "tools": True, "reasoning": False, "vision": False, "ctx": m["ctx"], "ctx_from": m["ctx_from"], "live": True}
+                for m in self._models()]
 
     def endpoint(self, model_id=None):
         e = self._entry()
@@ -369,3 +393,10 @@ class Connection(enginebase.GenericEngine):
     def selftest(self):
         r = probe(self._entry()["url"], self._key(), self._entry().get("fp"))
         return [{"name": "its model list", "ok": r["reachable"] and not r["needs_key"], "detail": "needs a key" if r["needs_key"] else "" if r["reachable"] else "not answering"}]
+
+
+def _number(v):
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0

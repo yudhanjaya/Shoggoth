@@ -753,7 +753,7 @@ def picker(max_age=8):
                     "live": bool(m["live"]), "start_s": start, "start": _start_hint(start), "engine": m["engine"], "engine_name": p.name if p else m["engine"],
                     "source": m["engine"], "source_name": p.name if p else m["engine"],
                     "vision": bool(m.get("vision")), "tools": bool(m.get("tools")), "reasoning": bool(m.get("reasoning")), "ctx": m.get("ctx") or 0,
-                    "ctx_fixed": router.fixed_ctx(m["id"])})
+                    "ctx_from": m.get("ctx_from") or "", "ctx_fixed": router.fixed_ctx(m["id"])})
         q = quant_of(e, m["pi_model"])
         out[-1].update(quant=q, lineage=lineage(e, m["pi_model"]), params=params_of(e, out[-1]["title"], out[-1]["size_gb"] or out[-1]["need_gb"], q))
     shapes = creatures(sorted({x["lineage"] for x in out}))
