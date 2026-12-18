@@ -189,13 +189,15 @@ def _run_all(version, mode):
     else:
         try:
             rel = llamacpp.latest()
-            if not cur.get("bundled") and llamacpp._tag_num(rel["tag_name"]) <= llamacpp._tag_num(cur["tag"]):
+            card = llamacpp.gpu_unused(settings)         # on the processor-only build with a graphics card here: get the card's build
+            if not card and not cur.get("bundled") and llamacpp._tag_num(rel["tag_name"]) <= llamacpp._tag_num(cur["tag"]):
                 _item("llamacpp", state="current", text="llama.cpp %s is the latest." % cur["tag"])
             else:
-                def go(rel=rel, backend=cur["backend"]):
+                def go(rel=rel):
                     store.update(lambda s: s.setdefault("llamacpp", {}).update(tag=""))
-                    return llamacpp.start_update(backend, rel)
-                _item("llamacpp", state="working", text="Downloading llama.cpp %s…" % rel["tag_name"])
+                    return llamacpp.start_update(None, rel)      # None: the backend in use, or the card's build (wanted_backend)
+                _item("llamacpp", state="working", text=("Downloading llama.cpp %s for your graphics card…" if card
+                                                         else "Downloading llama.cpp %s…") % rel["tag_name"])
                 jobs.append(("llamacpp", go, llamacpp.UPD, ("downloading", "installing")))
         except RuntimeError as e:
             _item("llamacpp", state="error", text=str(e))

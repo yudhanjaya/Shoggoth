@@ -3803,7 +3803,7 @@ function renderModels(){
   if(!LIB_TABS.some(t => t[0] === LIB.tab)) LIB.tab = "installed";
   libFilters();
   const noBackend = S.bk && S.bk.length && !(SU.st && SU.st.engine.installed);
-  $("#modelsbanner").innerHTML = noBackend ? `<div class="note-warn" style="margin-bottom:12px">Shoggoth still needs llama.cpp before models can run. <a href="#welcome" data-go="welcome">Finish Getting ready</a>.</div>` : "";
+  $("#modelsbanner").innerHTML = noBackend ? `<div class="note-warn" style="margin-bottom:12px">Shoggoth still needs llama.cpp before models can run. <a href="#welcome" data-go="welcome">Finish Getting ready</a>.</div>` : gpuOffer("cwbanner");
   $("#libwhere").innerHTML = libWhereBox();
   srcRender();
   $("#hookup").innerHTML = hookupHTML();
@@ -4482,7 +4482,48 @@ const SU = {st: null, busy: {}, cfg: null, sources: null, sel: new Set(), msg: {
             lp: {info: null, check: null, err: ""}};
 const fmtBytes = n => n >= 1e9 ? (n/1e9).toFixed(1) + " GB" : n >= 1e6 ? Math.round(n/1e6) + " MB" : Math.round(n/1e3) + " KB";
 const autoCheckOn = () => store.get("shoggoth.autocheck", true);
-const engineNeedsBuild = eng => !eng.installed || (!!eng.bundled && eng.recommended !== "cpu");
+const engineNeedsBuild = eng => !eng.installed || !!eng.gpu_unused;
+/* llama.cpp runs on the processor while this computer has a graphics card it could use. The offer moves it onto the card:
+   the server fetches the card's build, switches to it and restarts llama.cpp, so one click does all of it. */
+const GPUFIX = {busy: false};
+function gpuOffer(cls){
+  const eng = ((SU.st || {}).engine) || {}, u = eng.update || {};
+  if(!eng.gpu_unused || (SU.st || {}).mode === "connected") return "";
+  const busy = GPUFIX.busy || ["downloading", "installing"].includes(u.state), pct = u.total ? Math.round(100 * u.bytes / u.total) : 0;
+  const text = busy ? `<b>Moving llama.cpp onto your graphics card.</b> Downloading ${pct ? pct + "%" : "the build"}. Shoggoth restarts llama.cpp when the build is in.`
+    : `<b>llama.cpp runs on the processor, but this computer has a graphics card.</b> Models answer much faster on the card. Shoggoth can download the build for it and switch over.`;
+  return `<div class="${cls}" data-gpuoffer><span>${text}</span>${busy ? "" : '<button class="btn primary" type="button" data-gpu="fix">Use the graphics card</button><button class="btn ghost" type="button" data-gpu="keep">Keep the processor</button>'}</div>`;
+}
+function gpuPaint(){
+  document.querySelectorAll("[data-gpuoffer]").forEach(el => { const h = gpuOffer(el.className); if(h) el.outerHTML = h; else el.remove(); });
+  if(S.view === "backends") renderEngines();
+}
+async function gpuWatch(){
+  for(;;){
+    await new Promise(r => setTimeout(r, 1500));
+    let u; try{ u = await api("/ui/engine/update"); }catch{ continue; }
+    if(SU.st && SU.st.engine) SU.st.engine.update = u;
+    gpuPaint();
+    if(["downloading", "installing"].includes(u.state)) continue;
+    GPUFIX.busy = false;
+    toast(u.state === "error" ? "Shoggoth could not get the build for your graphics card. " + (u.error || "")
+      : u.note || (u.restarted ? `llama.cpp now uses ${u.backend ? u.backend.toUpperCase() : "the graphics card"}. Models load again when you use them.`
+                                : "The build for your graphics card is in. llama.cpp uses it the next time it starts."));
+    await refreshSetup(true); gpuPaint(); renderStatus();
+    return;
+  }
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest && e.target.closest("[data-gpu]"); if(!b) return;
+  b.disabled = true;
+  try{
+    if(b.dataset.gpu === "keep"){ const r = await api("/ui/engine/gpu", {method: "POST", body: JSON.stringify({action: "keep"})}); if(SU.st) SU.st.engine = r.engine; gpuPaint(); toast("llama.cpp stays on the processor. You can change this on the Engines page."); return; }
+    const r = await api("/ui/engine/gpu", {method: "POST", body: JSON.stringify({action: "fix"})});
+    if(!r.started){ toast("llama.cpp is already downloading. Try again when it finishes."); b.disabled = false; return; }
+    GPUFIX.busy = true; if(SU.st && SU.st.engine) SU.st.engine.update = r.update; gpuPaint();
+    toast("Getting the build for your graphics card."); gpuWatch();
+  }catch(err){ toast(err.message); b.disabled = false; }
+});
 const engineBuildBackend = eng => eng.recommended || "cpu";
 
 const downloadedChat = () => S.models.filter(m => m.downloaded && m.recipe === "llamacpp" && !(m.labels || []).includes("embeddings"));
@@ -4762,6 +4803,7 @@ function llamaCard(){
       + (eng.running ? `<span><b>Running</b> · port ${esc(eng.port)}</span>` : `<span>Not running right now. It starts when a model needs it.</span>`);
   let prog = "";
   if(dl) prog = `<div class="engprog"><div class="erow"><span class="grow">${u.state === "downloading" ? `Downloading llama.cpp ${esc(u.tag || "")}… ${u.total ? pct + "%" : ""}` : "Installing llama.cpp…"}</span>${u.total ? `<span class="mono faint">${fmtBytes(u.bytes)} / ${fmtBytes(u.total)}</span>` : ""}</div><div class="prog ${u.total ? "" : "ind"}"><i style="width:${pct}%"></i></div></div>`;
+  else if(u.state === "done" && (u.restarted || u.note)) prog = `<div class="erow"><span class="stat-dot ok"></span><span class="grow">${esc(u.note || `llama.cpp ${u.tag || ""} is in use, on ${eng.backend_name || u.backend}.`)}</span></div>`;
   else if(u.state === "done") prog = `<div class="erow"><span class="stat-dot ok"></span><span class="grow">llama.cpp ${esc(u.tag || "")} is installed. Restart it to use it${S.loaded ? " (this unloads the model that's loaded now)" : ""}.</span><button class="btn primary" data-llama="restart">Restart now</button></div>`;
   else if(u.state === "error") prog = `<div class="note-bad">${esc(u.error)}</div>`;
   const upRow = on && !dl && chk && chk.update_available
@@ -4771,11 +4813,12 @@ function llamaCard(){
     return `<div class="erow"><span class="grow"><b class="mono">${esc(b.tag)}</b> · ${esc(b.name)}${b.bundled ? " · came with Shoggoth" : ""}</span>${cur ? '<span class="chip ok">In use</span>' : `<button class="btn" data-llama="use" data-tag="${esc(b.tag)}" data-backend="${esc(b.backend)}">Go back</button>`}</div>`; }).join("");
   const sets = on ? `<label class="eset"><span>Models kept loaded at once</span><select data-llama="max">${[1,2,3,4,5,6,7,8].map(x => `<option value="${x}" ${x === eng.max_loaded ? "selected" : ""}>${x}</option>`).join("")}</select></label>
       <label class="eset"><span>Graphics cards</span><select data-llama="device"><option value="" ${!cfg.device ? "selected" : ""}>Automatic</option>${devs.map(d => `<option value="${esc(d.id)}" ${String(cfg.device || "").toLowerCase() === d.id ? "selected" : ""}>${esc(shortName(d.name))} · ${Math.round(d.mib / 1024)} GB</option>`).join("")}</select></label>` : "";
-  return `<section class="panel engine" data-pid="llamacpp"><div class="ehead"><span class="engic">${ART.engine("gear")}</span><h3>llama.cpp</h3>${on && engineNeedsBuild(eng) && eng.installed ? '<span class="chip lem">Faster build available</span>' : ""}<span class="grow"></span>${on && eng.installed ? `<button class="btn" data-llama="restart" ${dl ? "disabled" : ""}>Restart</button>` : ""}</div>
+  return `<section class="panel engine" data-pid="llamacpp"><div class="ehead"><span class="engic">${ART.engine("gear")}</span><h3>llama.cpp</h3>${on && eng.gpu_unused ? '<span class="chip lem">Graphics card not in use</span>' : ""}<span class="grow"></span>${on && eng.installed ? `<button class="btn" data-llama="restart" ${dl ? "disabled" : ""}>Restart</button>` : ""}</div>
     <p class="help">Runs models on this computer. Shoggoth starts it when a model needs it and stops it when you close Shoggoth.</p>
     <div class="estat">${stat}</div>
     ${on && eng.error ? `<div class="note-bad">${esc(eng.error)}</div>` : ""}
-    ${on && engineNeedsBuild(eng) ? `<div class="erow"><button class="btn${eng.installed ? "" : " primary"}" data-llama="install" ${dl ? "disabled" : ""}>${eng.installed ? "Get the build for your graphics card" : "Download llama.cpp"}</button></div>` : ""}
+    ${on && !eng.installed ? `<div class="erow"><button class="btn primary" data-llama="install" ${dl ? "disabled" : ""}>Download llama.cpp</button></div>` : ""}
+    ${on && eng.installed ? gpuOffer("cwbanner") : ""}
     ${prog}${upRow}
     <div class="esets"><label class="eset"><span>Run models on this computer</span><input type="checkbox" data-llama="run" ${on ? "checked" : ""}></label>${sets}</div>
     ${on ? `<details class="engmore" data-part="llamacpp"><summary>Builds and backends</summary><div class="engsub">${builds}<div class="engslot" data-slot="llamacpp"></div></div></details>` : ""}
@@ -6849,6 +6892,7 @@ function cwRenderHero(){
     <div class="herocards one"><button type="button" id="hero-folder"><b><span class="em" aria-hidden="true">${glyph("crypt")}</span> ${CW.folder ? "Working in " + esc(cwDir(CW.folder)) : "The chat works in your home folder"}</b><span class="mono">${esc(CW.folder || CW.home || "~")}</span><span>${CW.folder ? "Click to choose a different folder." : "Select a project folder instead, so that the work stays focused."}</span></button></div>
     <div class="recent">${recent.map(p => `<button type="button" data-folder="${esc(p)}" title="${esc(p)}">${esc(cwDir(p))}</button>`).join("")}</div>
     ${missing ? `<div class="cwbanner"><span><b>The Pi agent is not installed.</b> The Shoggoth AppImage includes it. If you run from source, install it with <code>npm install -g @earendil-works/pi-coding-agent</code>, or set SHOGGOTH_PI to it.</span></div>` : ""}
+    ${gpuOffer("cwbanner")}
     ${aiDown() ? `<div class="cwbanner"><span>The part that runs AI is not running yet, so no model is ready. Shoggoth is starting it, or you can look under <a href="#welcome" data-go="welcome">Getting ready</a>.</span></div>` : ""}</div>`;
   cwSetTitle("New chat"); cwFolderBtn(); cwChips();
 }

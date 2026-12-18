@@ -522,6 +522,7 @@ class Handler(BaseHTTPRequestHandler):
             "/ui/setup/mode": self.post_mode, "/ui/setup/done": self.post_done,
             "/ui/engine/check": self.post_engine_check, "/ui/engine/update": self.post_engine_update,
             "/ui/engine/use": self.post_engine_use, "/ui/engine/restart": self.post_engine_restart,
+            "/ui/engine/gpu": self.post_engine_gpu,
             "/ui/sources/scan": self.post_sources_scan,
             "/ui/custom/probe": self.post_custom_probe, "/ui/custom/save": self.post_custom_save,
             "/ui/gateway": self.post_gateway, "/ui/cowork/new": self.post_cowork_new,
@@ -615,7 +616,7 @@ class Handler(BaseHTTPRequestHandler):
             backend = ""
         elif not any(b["backend"] == backend for b in llamacpp.builds()):
             return self.send_json({"error": "That build isn't installed. Download it first."}, 400)
-        self._set_llamacpp(backend=backend, tag="")
+        self._set_llamacpp(backend=backend, tag="", keep_cpu=backend == "cpu")      # choosing the processor build means keep it
         self.send_json({"ok": True, "restarted": self._restart_engine(), "engine": llamacpp.summary()})
 
     def post_backend_install(self, body):
@@ -623,6 +624,8 @@ class Handler(BaseHTTPRequestHandler):
         backend = str(body.get("backend") or "") or llamacpp.recommended()
         if backend not in llamacpp.ASSETS:
             return self.send_json({"error": "Shoggoth doesn't know that build."}, 400)
+        if body.get("backend"):
+            self._set_llamacpp(keep_cpu=backend == "cpu")
         started = llamacpp.start_update(backend)
         self.send_json({"ok": True, "started": started, "update": dict(llamacpp.UPD)})
 
@@ -668,8 +671,20 @@ class Handler(BaseHTTPRequestHandler):
         if tag and not any(b["tag"] == tag and (not backend or b["backend"] == backend) for b in have):
             raise ValueError("That version isn't installed.")
         backend = backend or next((b["backend"] for b in have if b["tag"] == tag), "")
-        self._set_llamacpp(tag=tag, backend=backend)
+        self._set_llamacpp(tag=tag, backend=backend, keep_cpu=backend == "cpu")
         self.post_engine_restart({})
+
+    def post_engine_gpu(self, body):
+        """llama.cpp runs on the processor while a graphics card is here. {action: "fix"}: get the card's build, use it and restart
+        llama.cpp on it. {action: "keep"}: stay on the processor and stop offering."""
+        action = body.get("action")
+        if action == "keep":
+            llamacpp.keep_cpu(True)
+            return self.send_json({"ok": True, "engine": llamacpp.summary()})
+        if action != "fix":
+            raise ValueError("Unknown choice.")
+        started = llamacpp.fix_gpu()
+        self.send_json({"ok": True, "started": started, "update": dict(llamacpp.UPD)})
 
     def post_engine_restart(self, body):
         s = store.load()

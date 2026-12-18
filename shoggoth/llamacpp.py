@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORTS = range(13340, 13360)
 _lock = threading.RLock()
 _state = {"proc": None, "pid": None, "port": None, "key": None, "error": None}
-UPD = {"state": "idle", "bytes": 0, "total": 0, "tag": None, "backend": None, "error": None}
+UPD = {"state": "idle", "bytes": 0, "total": 0, "tag": None, "backend": None, "error": None, "note": "", "restarted": False}
 
 # Backend → (main asset, runtime asset or None). {t} is the release tag, {a} the architecture name llama.cpp uses (x64, arm64).
 ASSETS = {
@@ -803,14 +803,14 @@ def restart(settings=None):
     return start(models_dir(), settings)
 
 
-def start_update(backend=None, release=None):
-    """Download a build in the background (the newest, for `backend` or the one in use). False when one is already downloading."""
+def start_update(backend=None, release=None, restart_after=False):
+    """Download a build in the background: the newest, for `backend` or else wanted_backend(). False when one is already downloading.
+    restart_after: restart a running llama.cpp on the new build once it is in (the graphics card fix does this)."""
     if UPD["state"] in ("downloading", "installing"):
         return False
     s = store.load()
-    cur = choose(s)
-    want = backend or (s.get("llamacpp") or {}).get("backend") or (cur or {}).get("backend") or recommended()
-    UPD.update(state="downloading", bytes=0, total=0, tag=None, backend=want, error=None)
+    want = backend or wanted_backend(s)
+    UPD.update(state="downloading", bytes=0, total=0, tag=None, backend=want, error=None, note="", restarted=False)
 
     def run():
         try:
@@ -820,15 +820,60 @@ def start_update(backend=None, release=None):
             for i, name in enumerate(chain):
                 UPD.update(backend=name)
                 b = install(name, release)
+                UPD["state"] = "installing"                 # still busy until the settings and the restart below are done
                 if name == "cpu" or i == len(chain) - 1 or sees_gpu(b):
                     break
                 logging.getLogger("shoggoth").warning("llama.cpp %s build installed but sees no graphics card; trying %s", name, chain[i + 1])
                 shutil.rmtree(b["dir"], ignore_errors=True)
-            store.update(lambda st: st.setdefault("llamacpp", {}).update(backend=b["backend"], tag=""))
+            gave_up = b["backend"] == "cpu" and len(chain) > 1      # every graphics card build was tried and none could see the card
+            store.update(lambda st: st.setdefault("llamacpp", {}).update(backend=b["backend"], tag="", keep_cpu=b["backend"] == "cpu"
+                                                                         and (gave_up or bool((st.get("llamacpp") or {}).get("keep_cpu")))))
+            util.invalidate()
+            if gave_up:
+                UPD["note"] = "None of the graphics card builds could see the card, so llama.cpp runs on the processor."
+            if restart_after and running():
+                restart()
+                UPD["restarted"] = True
+            UPD["state"] = "done"
         except Exception as e:  # noqa: BLE001 - install() already put the reason in UPD
             UPD.update(state="error", error=UPD.get("error") or str(e) or e.__class__.__name__)
     threading.Thread(target=run, daemon=True).start()
     return True
+
+
+def wanted_backend(settings=None):
+    """The build an update fetches when nobody named one: the backend in use, unless that is the processor-only build and the
+    person never chose it while this computer has a graphics card. Then it is the build for the card. The AppImage carries the
+    processor-only build, and Shoggoth 5.0's updates saved `cpu` on their own, so `cpu` alone doesn't say the person wanted it."""
+    s = settings or store.load()
+    cfg = s.get("llamacpp") or {}
+    b = cfg.get("backend") or (choose(s) or {}).get("backend") or ""
+    if b and (b != "cpu" or cfg.get("keep_cpu")):
+        return b
+    return recommended()
+
+
+def gpu_unused(settings=None):
+    """True when llama.cpp runs on the processor only while this computer has a graphics card it could use, and the person
+    didn't ask for the processor. The page offers fix_gpu() then."""
+    s = settings or store.load()
+    if (s.get("mode") in ("connected", "existing")) or (s.get("llamacpp") or {}).get("keep_cpu"):
+        return False
+    b = choose(s)
+    return bool(b) and b["backend"] == "cpu" and util.cached("llamacpp-rec", 300, recommended) != "cpu"
+
+
+def fix_gpu():
+    """Move llama.cpp onto the graphics card: fetch the build for the card (falling back down the list if it can't see it),
+    use it, and restart llama.cpp on it. False when a download is already going."""
+    store.update(lambda st: st.setdefault("llamacpp", {}).update(tag="", keep_cpu=False))
+    return start_update(None, None, restart_after=True)
+
+
+def keep_cpu(keep=True):
+    """The person wants llama.cpp on the processor (or no longer does). gpu_unused() stays quiet while this is set."""
+    store.update(lambda st: st.setdefault("llamacpp", {}).update(keep_cpu=bool(keep)))
+    util.invalidate()
 
 
 def candidates():
@@ -863,7 +908,7 @@ def sees_gpu(build):
 
 def summary(settings=None):
     """What the page shows about Shoggoth's llama.cpp: {installed, running, port, tag, backend, backend_name, bundled, pinned, builds,
-    backends, recommended, max_loaded, device, error, update, log}."""
+    backends, recommended, max_loaded, device, error, gpu_unused, keep_cpu, update, log}."""
     s = settings or store.load()
     cfg = s.get("llamacpp") or {}
     b = choose(s)
@@ -874,6 +919,7 @@ def summary(settings=None):
             "builds": [{"tag": x["tag"], "backend": x["backend"], "name": NAMES[x["backend"]], "bundled": x["bundled"]} for x in builds()],
             "backends": [{"id": k, "name": NAMES[k]} for k in ASSETS], "recommended": util.cached("llamacpp-rec", 300, recommended),
             "max_loaded": max_loaded(cfg), "device": cfg.get("device", ""), "error": _state.get("error"),
+            "gpu_unused": gpu_unused(s), "keep_cpu": bool(cfg.get("keep_cpu")),
             "update": dict(UPD), "log": log_path()}
 
 
